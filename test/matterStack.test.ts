@@ -3,10 +3,30 @@
  * SPDX-License-Identifier: MIT-0
  */
 
+import {after, before, test} from 'node:test';
+import {existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import * as cdk from 'aws-cdk-lib';
 import {App} from 'aws-cdk-lib';
 import {Template} from 'aws-cdk-lib/assertions';
 import {MatterStack} from "../lib/matterStacks";
+
+const dacLambdaAsset = join(process.cwd(), 'lambda', 'build', 'distributions', 'lambda.zip');
+let createdTestAsset = false;
+
+before(() => {
+  if (!existsSync(dacLambdaAsset)) {
+    mkdirSync(join(process.cwd(), 'lambda', 'build', 'distributions'), {recursive: true});
+    writeFileSync(dacLambdaAsset, Buffer.from('504b0506000000000000000000000000000000000000', 'hex'));
+    createdTestAsset = true;
+  }
+});
+
+after(() => {
+  if (createdTestAsset) {
+    rmSync(join(process.cwd(), 'lambda', 'build'), {recursive: true});
+  }
+});
 
 function common(app: App, genPaiCnt: string | undefined) {
   const stack = new MatterStack(app, 'MyTestStack', "", genPaiCnt);
@@ -27,9 +47,9 @@ test('Create PAA', () => {
 
 test('Create single PAI', () => {
   // WHEN
-  let app = new cdk.App();
+  const app = new cdk.App();
 
-  let template = common(app, '1');
+  const template = common(app, '1');
 
   // THEN
   template.resourceCountIs('AWS::ACMPCA::CertificateAuthority', 1);

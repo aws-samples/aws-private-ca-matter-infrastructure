@@ -47,6 +47,11 @@ Conditions:
       - Fn::Equals:
           - Ref: validityEndDate
           - ""
+  crlBucketNameProvided:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: crlBucketName
+          - ""
   PaiPidAndOuWereProvided0:
     Fn::And:
       - Condition: PidsWereProvided
@@ -69,7 +74,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
-        Version: "2012-10-17"
+        Version: 2012-10-17
         Statement:
           - Action: sts:AssumeRole
             Effect: Allow
@@ -80,7 +85,7 @@ Resources:
       Policies:
         - PolicyName: Inline
           PolicyDocument:
-            Version: "2012-10-17"
+            Version: 2012-10-17
             Statement:
               - Effect: Allow
                 Action: acm-pca:DescribeCertificateAuthority
@@ -90,7 +95,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Code:
-        S3Bucket:
+        S3Bucket: &a1
           Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
         S3Key: LambdaFunctionUtils.zip
       Timeout: 900
@@ -100,7 +105,7 @@ Resources:
         Fn::GetAtt:
           - CustomLambdaFunctionUtilsCustomResourceProviderRole8D839507
           - Arn
-      Runtime: nodejs18.x
+      Runtime: nodejs22.x
       Description: Utility Lambda function
     DependsOn:
       - CustomLambdaFunctionUtilsCustomResourceProviderRole8D839507
@@ -157,7 +162,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779095"}}'
+            - '","physicalResourceId":{"id":"1794847500027"}}'
       Update:
         Fn::Join:
           - ""
@@ -169,7 +174,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779095"}}'
+            - '","physicalResourceId":{"id":"1794847500027"}}'
       InstallLatestAwsSdk: true
     DependsOn:
       - PaaPemMatterStackPAICustomResourcePolicy93FEF6DD
@@ -184,7 +189,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: PaaPemMatterStackPAICustomResourcePolicy93FEF6DD
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -197,7 +202,7 @@ Resources:
             Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
       ManagedPolicyArns:
         - Fn::Join:
             - ""
@@ -208,15 +213,15 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Code:
-        S3Bucket:
-          Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
+        S3Bucket: *a1
         S3Key: PcaAwsCall.zip
       Handler: index.handler
+      MemorySize: 512
       Role:
         Fn::GetAtt:
           - AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
           - Arn
-      Runtime: nodejs18.x
+      Runtime: nodejs24.x
       Timeout: 120
     DependsOn:
       - AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -228,19 +233,23 @@ Resources:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
       BucketName:
-        Ref: crlBucketName
+        Fn::If:
+          - crlBucketNameProvided
+          - Fn::Join:
+              - ""
+              - - ""
+                - Ref: crlBucketName
+          - Ref: AWS::NoValue
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: false
         IgnorePublicAcls: true
         RestrictPublicBuckets: false
       Tags:
-        - Key: aws-cdk:auto-delete-objects
-          Value: "true"
         - Key: matterPKITag
           Value: ""
-    UpdateReplacePolicy: Delete
-    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
   mattercrlpaibucketPolicyEE274CF0:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -255,27 +264,6 @@ Resources:
             Effect: Deny
             Principal:
               AWS: "*"
-            Resource:
-              - Fn::GetAtt:
-                  - mattercrlpaibucket5737CA07
-                  - Arn
-              - Fn::Join:
-                  - ""
-                  - - Fn::GetAtt:
-                        - mattercrlpaibucket5737CA07
-                        - Arn
-                    - /*
-          - Action:
-              - s3:DeleteObject*
-              - s3:GetBucket*
-              - s3:List*
-              - s3:PutBucketPolicy
-            Effect: Allow
-            Principal:
-              AWS:
-                Fn::GetAtt:
-                  - CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092
-                  - Arn
             Resource:
               - Fn::GetAtt:
                   - mattercrlpaibucket5737CA07
@@ -315,55 +303,7 @@ Resources:
                         - mattercrlpaibucket5737CA07
                         - Arn
                     - /*
-        Version: "2012-10-17"
-  mattercrlpaibucketAutoDeleteObjectsCustomResourceA8D62043:
-    Type: Custom::S3AutoDeleteObjects
-    Properties:
-      ServiceToken:
-        Fn::GetAtt:
-          - CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F
-          - Arn
-      BucketName:
-        Ref: mattercrlpaibucket5737CA07
-    DependsOn:
-      - mattercrlpaibucketPolicyEE274CF0
-    UpdateReplacePolicy: Delete
-    DeletionPolicy: Delete
-  CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Action: sts:AssumeRole
-            Effect: Allow
-            Principal:
-              Service: lambda.amazonaws.com
-      ManagedPolicyArns:
-        - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-  CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F:
-    Type: AWS::Lambda::Function
-    Properties:
-      Code:
-        S3Bucket:
-          Fn::Sub: cdk-hnb659fds-assets-${AWS::AccountId}-${AWS::Region}
-        S3Key: b7f33614a69548d6bafe224d751a7ef238cde19097415e553fe8b63a4c8fd8a6.zip
-      Timeout: 900
-      MemorySize: 128
-      Handler: index.handler
-      Role:
-        Fn::GetAtt:
-          - CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092
-          - Arn
-      Runtime: nodejs18.x
-      Description:
-        Fn::Join:
-          - ""
-          - - "Lambda function for auto-deleting objects in "
-            - Ref: mattercrlpaibucket5737CA07
-            - " S3 bucket."
-    DependsOn:
-      - CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092
+        Version: 2012-10-17
   CAPAI0:
     Type: AWS::ACMPCA::CertificateAuthority
     Properties:
@@ -520,7 +460,8 @@ Resources:
         Fn::Join:
           - \n
           - Fn::Split:
-              - "\n"
+              - |+
+
               - Fn::GetAtt:
                   - CAPAI0
                   - CertificateSigningRequest
@@ -556,7 +497,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779226"}}'
+            - '","physicalResourceId":{"id":"1794847500123"}}'
       Update:
         Fn::Join:
           - ""
@@ -582,7 +523,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779226"}}'
+            - '","physicalResourceId":{"id":"1794847500123"}}'
       InstallLatestAwsSdk: true
     DependsOn:
       - CertificatePAI0CustomResourcePolicy48E777E4
@@ -597,7 +538,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePAI0CustomResourcePolicy48E777E4
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -623,7 +564,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779228"}}'
+            - '","physicalResourceId":{"id":"1794847500124"}}'
       Update:
         Fn::Join:
           - ""
@@ -639,7 +580,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779228"}}'
+            - '","physicalResourceId":{"id":"1794847500124"}}'
       InstallLatestAwsSdk: true
     DependsOn:
       - CertificatePemPAI0CustomResourcePolicyBA6B7480
@@ -654,7 +595,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePemPAI0CustomResourcePolicyBA6B7480
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -830,7 +771,8 @@ Resources:
         Fn::Join:
           - \n
           - Fn::Split:
-              - "\n"
+              - |+
+
               - Fn::GetAtt:
                   - CAPAI1
                   - CertificateSigningRequest
@@ -866,7 +808,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
+            - '","physicalResourceId":{"id":"1794847500125"}}'
       Update:
         Fn::Join:
           - ""
@@ -892,7 +834,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
+            - '","physicalResourceId":{"id":"1794847500125"}}'
       InstallLatestAwsSdk: true
     DependsOn:
       - CertificatePAI1CustomResourcePolicy13F95E73
@@ -907,7 +849,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePAI1CustomResourcePolicy13F95E73
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -933,7 +875,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
+            - '","physicalResourceId":{"id":"1794847500125"}}'
       Update:
         Fn::Join:
           - ""
@@ -949,7 +891,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
+            - '","physicalResourceId":{"id":"1794847500125"}}'
       InstallLatestAwsSdk: true
     DependsOn:
       - CertificatePemPAI1CustomResourcePolicy83BE6455
@@ -964,7 +906,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePemPAI1CustomResourcePolicy83BE6455
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -1030,7 +972,7 @@ Resources:
                         - SqsToDacIssuingLambdaLambdaFunctionLogRetention3FB85518
                         - LogGroupName
                     - :*
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: MatterAuditorRoleInPAIStackPolicyCE7DAB06
       Roles:
         - MatterAuditorRole
@@ -1098,7 +1040,7 @@ Resources:
                       - DacInputS3ToSQSS3LoggingBucket92EDF008
                       - Arn
                   - /*
-        Version: "2012-10-17"
+        Version: 2012-10-17
   DacInputS3ToSQSS3Bucket20254F8D:
     Type: AWS::S3::Bucket
     Properties:
@@ -1151,7 +1093,22 @@ Resources:
                         - DacInputS3ToSQSS3Bucket20254F8D
                         - Arn
                     - /*
-        Version: "2012-10-17"
+        Version: 2012-10-17
+  DacInputS3ToSQSS3BucketNotificationsHandlerPolicy701BFB05:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyDocument:
+        Statement:
+          - Action: s3:PutBucketNotification
+            Effect: Allow
+            Resource:
+              Fn::GetAtt:
+                - DacInputS3ToSQSS3Bucket20254F8D
+                - Arn
+        Version: 2012-10-17
+      PolicyName: DacInputS3ToSQSS3BucketNotificationsHandlerPolicy701BFB05
+      Roles:
+        - Ref: BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
   DacInputS3ToSQSS3BucketNotificationsFC78CCA7:
     Type: Custom::S3BucketNotifications
     Properties:
@@ -1175,10 +1132,13 @@ Resources:
                 - DacInputS3ToSQSqueueD59411ED
                 - Arn
       Managed: true
+      SkipDestinationValidation: false
     DependsOn:
       - DacInputS3ToSQSqueuePolicy14406618
       - DacInputS3ToSQSqueueD59411ED
-  DacInputS3ToSQSdeadLetterQueue9EBD583A:
+      - DacInputS3ToSQSS3BucketNotificationsHandlerPolicy701BFB05
+      - DacInputS3ToSQSS3BucketPolicy910E9B56
+  DacInputS3ToSQSqueuedlq7139AE27:
     Type: AWS::SQS::Queue
     Properties:
       KmsMasterKeyId: alias/aws/sqs
@@ -1187,7 +1147,7 @@ Resources:
           Value: ""
     UpdateReplacePolicy: Delete
     DeletionPolicy: Delete
-  DacInputS3ToSQSdeadLetterQueuePolicy82056AF4:
+  DacInputS3ToSQSqueuedlqPolicyB62EB41E:
     Type: AWS::SQS::QueuePolicy
     Properties:
       PolicyDocument:
@@ -1212,7 +1172,7 @@ Resources:
                     - :root
             Resource:
               Fn::GetAtt:
-                - DacInputS3ToSQSdeadLetterQueue9EBD583A
+                - DacInputS3ToSQSqueuedlq7139AE27
                 - Arn
             Sid: QueueOwnerOnlyAccess
           - Action: SQS:*
@@ -1224,13 +1184,13 @@ Resources:
               AWS: "*"
             Resource:
               Fn::GetAtt:
-                - DacInputS3ToSQSdeadLetterQueue9EBD583A
+                - DacInputS3ToSQSqueuedlq7139AE27
                 - Arn
             Sid: HttpsOnly
-        Version: "2012-10-17"
+        Version: 2012-10-17
       Queues:
-        - Ref: DacInputS3ToSQSdeadLetterQueue9EBD583A
-  DacInputS3ToSQSEncryptionKey0AD30D7E:
+        - Ref: DacInputS3ToSQSqueuedlq7139AE27
+  DacInputS3ToSQSqueueKey477A7601:
     Type: AWS::KMS::Key
     Properties:
       EnableKeyRotation: true
@@ -1270,7 +1230,7 @@ Resources:
             Principal:
               Service: s3.amazonaws.com
             Resource: "*"
-        Version: "2012-10-17"
+        Version: 2012-10-17
     UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
   DacInputS3ToSQSqueueD59411ED:
@@ -1278,12 +1238,12 @@ Resources:
     Properties:
       KmsMasterKeyId:
         Fn::GetAtt:
-          - DacInputS3ToSQSEncryptionKey0AD30D7E
+          - DacInputS3ToSQSqueueKey477A7601
           - Arn
       RedrivePolicy:
         deadLetterTargetArn:
           Fn::GetAtt:
-            - DacInputS3ToSQSdeadLetterQueue9EBD583A
+            - DacInputS3ToSQSqueuedlq7139AE27
             - Arn
         maxReceiveCount: 15
       Tags:
@@ -1349,7 +1309,7 @@ Resources:
               Fn::GetAtt:
                 - DacInputS3ToSQSqueueD59411ED
                 - Arn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       Queues:
         - Ref: DacInputS3ToSQSqueueD59411ED
   BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC:
@@ -1361,31 +1321,19 @@ Resources:
             Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
       ManagedPolicyArns:
         - Fn::Join:
             - ""
             - - "arn:"
               - Ref: AWS::Partition
               - :iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-  BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleDefaultPolicy2CF63D36:
-    Type: AWS::IAM::Policy
-    Properties:
-      PolicyDocument:
-        Statement:
-          - Action: s3:PutBucketNotification
-            Effect: Allow
-            Resource: "*"
-        Version: "2012-10-17"
-      PolicyName: BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleDefaultPolicy2CF63D36
-      Roles:
-        - Ref: BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
   BucketNotificationsHandler050a0587b7544547bf325f094a3db8347ECC3691:
     Type: AWS::Lambda::Function
     Properties:
       Description: AWS CloudFormation handler for "Custom::S3BucketNotifications" resources (@aws-cdk/aws-s3)
       Code:
-        ZipFile: |
+        ZipFile: |-
           import boto3  # type: ignore
           import json
           import logging
@@ -1403,13 +1351,14 @@ Resources:
               props = event["ResourceProperties"]
               notification_configuration = props["NotificationConfiguration"]
               managed = props.get('Managed', 'true').lower() == 'true'
+              skipDestinationValidation = props.get('SkipDestinationValidation', 'false').lower() == 'true'
               stack_id = event['StackId']
               old = event.get("OldResourceProperties", {}).get("NotificationConfiguration", {})
               if managed:
                 config = handle_managed(event["RequestType"], notification_configuration)
               else:
                 config = handle_unmanaged(props["BucketName"], stack_id, event["RequestType"], notification_configuration, old)
-              s3.put_bucket_notification_configuration(Bucket=props["BucketName"], NotificationConfiguration=config)
+              s3.put_bucket_notification_configuration(Bucket=props["BucketName"], NotificationConfiguration=config, SkipDestinationValidation=skipDestinationValidation)
             except Exception as e:
               logging.exception("Failed to put bucket notification configuration")
               response_status = "FAILED"
@@ -1423,17 +1372,23 @@ Resources:
             return notification_configuration
 
           def handle_unmanaged(bucket, stack_id, request_type, notification_configuration, old):
+            def get_id(n):
+              n['Id'] = ''
+              sorted_notifications = sort_filter_rules(n)
+              strToHash=json.dumps(sorted_notifications, sort_keys=True).replace('"Name": "prefix"', '"Name": "Prefix"').replace('"Name": "suffix"', '"Name": "Suffix"')
+              return f"{stack_id}-{hash(strToHash)}"
             def with_id(n):
-              n['Id'] = f"{stack_id}-{hash(json.dumps(n, sort_keys=True))}"
+              n['Id'] = get_id(n)
               return n
 
             external_notifications = {}
             existing_notifications = s3.get_bucket_notification_configuration(Bucket=bucket)
             for t in CONFIGURATION_TYPES:
               if request_type == 'Update':
-                  ids = [with_id(n) for n in old.get(t, [])]
-                  old_incoming_ids = [n['Id'] for n in ids]
-                  external_notifications[t] = [n for n in existing_notifications.get(t, []) if not n['Id'] in old_incoming_ids]
+                  old_incoming_ids = [get_id(n) for n in old.get(t, [])]
+                  external_notifications[t] = [n for n in existing_notifications.get(t, []) if not get_id(n) in old_incoming_ids]
+              elif request_type == 'Delete':
+                  external_notifications[t] = [n for n in existing_notifications.get(t, []) if not n['Id'].startswith(f"{stack_id}-")]
               elif request_type == 'Create':
                   external_notifications[t] = [n for n in existing_notifications.get(t, [])]
             if EVENTBRIDGE_CONFIGURATION in existing_notifications:
@@ -1475,15 +1430,28 @@ Resources:
               print("Status code: " + response.reason)
             except Exception as e:
                 print("send(..) failed executing request.urlopen(..): " + str(e))
+
+          def sort_filter_rules(json_obj):
+            if not isinstance(json_obj, dict):
+                return json_obj
+            for key, value in json_obj.items():
+                if isinstance(value, dict):
+                    json_obj[key] = sort_filter_rules(value)
+                elif isinstance(value, list):
+                    json_obj[key] = [sort_filter_rules(item) for item in value]
+            if "Filter" in json_obj and "Key" in json_obj["Filter"] and "FilterRules" in json_obj["Filter"]["Key"]:
+                filter_rules = json_obj["Filter"]["Key"]["FilterRules"]
+                sorted_filter_rules = sorted(filter_rules, key=lambda x: x["Name"])
+                json_obj["Filter"]["Key"]["FilterRules"] = sorted_filter_rules
+            return json_obj
       Handler: index.handler
       Role:
         Fn::GetAtt:
           - BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
           - Arn
-      Runtime: python3.9
+      Runtime: python3.13
       Timeout: 300
     DependsOn:
-      - BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleDefaultPolicy2CF63D36
       - BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
   SqsToDacIssuingLambdaLambdaFunctionServiceRoleB25CC72F:
     Type: AWS::IAM::Role
@@ -1494,7 +1462,7 @@ Resources:
             Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
       Policies:
         - PolicyDocument:
             Statement:
@@ -1513,7 +1481,7 @@ Resources:
                       - ":"
                       - Ref: AWS::AccountId
                       - :log-group:/aws/lambda/*
-            Version: "2012-10-17"
+            Version: 2012-10-17
           PolicyName: LambdaFunctionServiceRolePolicy
   SqsToDacIssuingLambdaLambdaFunctionServiceRoleDefaultPolicy21809AD9:
     Type: AWS::IAM::Policy
@@ -1541,7 +1509,7 @@ Resources:
             Effect: Allow
             Resource:
               Fn::GetAtt:
-                - DacInputS3ToSQSEncryptionKey0AD30D7E
+                - DacInputS3ToSQSqueueKey477A7601
                 - Arn
           - Action:
               - s3:Abort*
@@ -1591,7 +1559,7 @@ Resources:
                 aws:ResourceTag/matterCAType: pai
             Effect: Allow
             Resource: "*"
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: SqsToDacIssuingLambdaLambdaFunctionServiceRoleDefaultPolicy21809AD9
       Roles:
         - Ref: SqsToDacIssuingLambdaLambdaFunctionServiceRoleB25CC72F
@@ -1599,8 +1567,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Code:
-        S3Bucket:
-          Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
+        S3Bucket: *a1
         S3Key: DACIssuingLambda.zip
       Environment:
         Variables:
@@ -1613,7 +1580,7 @@ Resources:
         Fn::GetAtt:
           - SqsToDacIssuingLambdaLambdaFunctionServiceRoleB25CC72F
           - Arn
-      Runtime: java11
+      Runtime: java21
       Tags:
         - Key: matterPKITag
           Value: ""
@@ -1649,6 +1616,9 @@ Resources:
         Ref: SqsToDacIssuingLambdaLambdaFunction63CBA51A
       FunctionResponseTypes:
         - ReportBatchItemFailures
+      Tags:
+        - Key: matterPKITag
+          Value: ""
   LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB:
     Type: AWS::IAM::Role
     Properties:
@@ -1658,7 +1628,7 @@ Resources:
             Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
       ManagedPolicyArns:
         - Fn::Join:
             - ""
@@ -1675,7 +1645,7 @@ Resources:
               - logs:PutRetentionPolicy
             Effect: Allow
             Resource: "*"
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB
       Roles:
         - Ref: LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB
@@ -1683,11 +1653,10 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Handler: index.handler
-      Runtime: nodejs18.x
+      Runtime: nodejs24.x
       Timeout: 900
       Code:
-        S3Bucket:
-          Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
+        S3Bucket: *a1
         S3Key: LogRetentionLambda.zip
       Role:
         Fn::GetAtt:
@@ -1780,7 +1749,7 @@ Resources:
                     - Ref: AWS::AccountId
                     - :role/MatterAuditorRole
             Resource: "*"
-        Version: "2012-10-17"
+        Version: 2012-10-17
     UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
     Condition: isMultiRegion
@@ -1892,7 +1861,7 @@ Resources:
                   - /AWSLogs/
                   - Ref: AWS::AccountId
                   - /*
-        Version: "2012-10-17"
+        Version: 2012-10-17
     Condition: isMultiRegion
   MatterAudit3BAC79D2:
     Type: AWS::Logs::LogGroup
@@ -1999,7 +1968,7 @@ Resources:
             Effect: Allow
             Principal:
               Service: cloudtrail.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
   MatterAuditTrailLogsRoleDefaultPolicy5D8B82A7:
     Type: AWS::IAM::Policy
     Properties:
@@ -2013,7 +1982,7 @@ Resources:
               Fn::GetAtt:
                 - MatterAudit3BAC79D2
                 - Arn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: MatterAuditTrailLogsRoleDefaultPolicy5D8B82A7
       Roles:
         - Ref: MatterAuditTrailLogsRoleA5220186
@@ -2153,6 +2122,10 @@ Outputs:
               - CAPAI1
               - Arn
           - "&tab=certificate"
+  DacBucketName:
+    Description: Bucket to upload CSR PEM files, so the listening Lambda Function produces DACs for them.
+    Value:
+      Ref: DacInputS3ToSQSS3Bucket20254F8D
   DACIssuingLambdaFunctionName:
     Description: The name of the Lambda Function that issues DACs
     Value:

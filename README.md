@@ -14,19 +14,33 @@ You can use the AWS CloudFormation templates provided in the "templates" folder 
 
 ## Build
 
-To build this app for AL2, you need to have JDK 11 or higher, [Gradle 7.6 or higher](https://gradle.org/install/), and Node.js installed on your system. (To install Node.js on an EC2 instance running AL2, see [Tutorial: Setting up Node.js on an Amazon EC2 instance](https://docs.aws.amazon.com/sdk-for-javascript/v2/developer-guide/setting-up-node-on-ec2-instance.html) - note that AL2 requires the use of v16.)
+The build requires Node.js 22, Docker, and a Docker engine that supports
+`linux/amd64` builds. The committed Gradle 9.9.1 wrapper runs with Java 21.
 
-From the example’s root folder, run the following commands:
+From the repository root, install the locked Node dependencies and build both
+Lambda packages:
 
 ```bash
-npm install -g aws-cdk
-npm install
-gradle wrapper --gradle-version 7.5.1
-./gradlew build
+npm ci
 npm run build
+docker run --rm -v "$PWD:/workspace" -w /workspace gradle:9.9.1-jdk21 ./gradlew clean test build
 ```
 
-This will install the necessary CDK, the example's dependencies, the Java package for Lambda, and then build your TypeScript files and your CloudFormation template.
+The DAC Lambda includes `chip-cert` from connectedhomeip v1.6.1.0 at commit
+`3bcdd56ba54fb88b2afb4bfef575014671df7aa7`. Rebuild its Linux x86-64 binary
+and OpenSSL 3 libraries in the Amazon Linux 2023 container before rebuilding
+the Java ZIP:
+
+```bash
+./scripts/build-chip-cert.sh
+docker run --rm -v "$PWD:/workspace" -w /workspace gradle:9.9.1-jdk21 ./gradlew clean test build
+./scripts/package-lambda-assets.sh
+```
+
+`package-lambda-assets.sh` stages the CDK custom-resource entrypoint offline and
+replaces the committed Lambda ZIP assets with normalized timestamps. The native build checks the ELF architecture and shared-library resolution and
+validates a test Matter attestation certificate chain. It does not use AWS
+credentials or call AWS APIs.
 
 ## Bootstrap
 

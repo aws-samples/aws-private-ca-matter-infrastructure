@@ -22,7 +22,6 @@ import {
 } from 'aws-cdk-lib';
 import {Construct, IConstruct} from 'constructs';
 import {
-    AccountPrincipal,
     ArnPrincipal,
     Effect,
     IRole,
@@ -33,16 +32,25 @@ import {
     ServicePrincipal
 } from 'aws-cdk-lib/aws-iam';
 import {S3EventSelector, Trail} from "aws-cdk-lib/aws-cloudtrail"
-import {Bucket, BucketEncryption, CfnBucket, StorageClass} from 'aws-cdk-lib/aws-s3';
+import {Bucket, BucketEncryption, CfnBucket, EventType, ObjectOwnership, StorageClass} from 'aws-cdk-lib/aws-s3';
+import {
+    AllowedMethods,
+    Distribution,
+    SecurityPolicyProtocol,
+    ViewerProtocolPolicy
+} from 'aws-cdk-lib/aws-cloudfront';
+import {S3BucketOrigin} from 'aws-cdk-lib/aws-cloudfront-origins';
+import {Certificate} from 'aws-cdk-lib/aws-certificatemanager';
 import {Schedule} from "aws-cdk-lib/aws-events";
 import {BackupPlan, BackupPlanRule, BackupResource, BackupVault} from "aws-cdk-lib/aws-backup";
 import {LogGroup, MetricFilter, RetentionDays} from "aws-cdk-lib/aws-logs";
 import * as pca from "aws-cdk-lib/aws-acmpca";
 import {CfnCertificateAuthorityActivation} from "aws-cdk-lib/aws-acmpca";
-import {S3ToSqs} from "@aws-solutions-constructs/aws-s3-sqs";
-import {SqsToLambda} from "@aws-solutions-constructs/aws-sqs-lambda";
+import {SqsEventSource} from 'aws-cdk-lib/aws-lambda-event-sources';
+import {SqsDestination} from 'aws-cdk-lib/aws-s3-notifications';
+import {Queue, QueueEncryption} from 'aws-cdk-lib/aws-sqs';
 import * as lambda from "aws-cdk-lib/aws-lambda";
-import {AwsCustomResource} from "aws-cdk-lib/custom-resources";
+import {AwsCustomResource, PhysicalResourceId} from "aws-cdk-lib/custom-resources";
 import {StringParameter} from "aws-cdk-lib/aws-ssm";
 import {Key} from 'aws-cdk-lib/aws-kms';
 
@@ -70,11 +78,37 @@ export class MatterStack extends Stack {
         super(scope, id);
 
         const root = genPaiCnt === undefined;
+        const accessLogBucket = this.createAccessLogBucket(prefix);
+        const crlDomainName = new CfnParameter(this, 'crlDomainName', {
+            type: 'String',
+            description: 'DNS name used by CloudFront and published in the CRL distribution point.',
+            allowedPattern: '^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$',
+            constraintDescription: 'must be a valid lowercase DNS name'
+        }).valueAsString;
+        const crlCertificateArn = new CfnParameter(this, 'crlCertificateArn', {
+            type: 'String',
+            description: 'ARN of the ACM certificate for the CRL domain; CloudFront requires the certificate in us-east-1.',
+            allowedPattern: '^arn:[a-z0-9-]+:acm:us-east-1:[0-9]{12}:certificate/[0-9a-fA-F-]{36}$',
+            constraintDescription: 'must be an ACM certificate ARN from us-east-1'
+        }).valueAsString;
 
-        // Note that CFN parameters are ony defined when you deploy resulting CFN template and provide values for them.
+        // Note that CFN parameters are only defined when you deploy the resulting CFN template and provide values for them.
 
         let paaRegion: string = this.region;
         if (root) {
+            const adminPrincipalArn = this.createPrincipalArnParameter(
+                'adminPrincipalArn',
+                'IAM role or user ARN trusted to administer the Matter PAA and issue PAIs.'
+            );
+            const auditorPrincipalArn = this.createPrincipalArnParameter(
+                'auditorPrincipalArn',
+                'IAM role or user ARN trusted to audit the Matter PKI.'
+            );
+            const dacIssuerPrincipalArn = this.createPrincipalArnParameter(
+                'dacIssuerPrincipalArn',
+                'IAM role or user ARN trusted to issue and revoke Matter DACs.'
+            );
+
             // Create Or Fetch PAA
             let paaArn: string;
             if (this.node.tryGetContext('generatePaa') === undefined) {
@@ -114,24 +148,49 @@ export class MatterStack extends Stack {
                     description: "The Organizational Unit associated with this PAA.",
                     default: ''
                 }).valueAsString;
-                let crlBucketName = new CfnParameter(this, 'crlBucketName', {
-                    type: "String",
-                    description: "The CRL Bucket Name for this PAA",
-                    default: ''
-                }).valueAsString;
+                const crlBucketName = this.createCrlBucketNameParameter('PAA');
 
-                const crlBucket = this.createMatterCrlBucket(MatterStack.MATTER_PAA_CRL_BUCKET_NAME, this.getCrlBucketName(crlBucketName, prefix));
+                const [crlBucket, crlDistributionDomainName] = this.createMatterCrlBucket(
+                    MatterStack.MATTER_PAA_CRL_BUCKET_NAME,
+                    this.getCrlBucketName(crlBucketName, prefix),
+                    accessLogBucket,
+                    crlDomainName,
+                    crlCertificateArn
+                );
                 const validity = this.createPcaValidityInstance(validityInDays, validityEndDate);
-                const paaActivation = this.createPAA(commonName, crlBucket.bucketName, paaOrganization, paaOrganizationUnit, validity, vendorId);
+                const paaActivation = this.createPAA(
+                    commonName,
+                    crlBucket.bucketName,
+                    crlDistributionDomainName,
+                    paaOrganization,
+                    paaOrganizationUnit,
+                    validity,
+                    vendorId
+                );
                 paaArn = paaActivation.certificateAuthorityArn
             }
 
             // Global resources.
-            this.matterManagePAARole = this.createMatterManagePAARole(prefix + MatterStack.MATTER_MANAGE_PAA_ROLE_NAME, paaArn);
-            this.matterIssuePAIRole = this.createMatterIssuePAIRole(prefix + MatterStack.MATTER_ISSUE_PAI_ROLE_NAME, paaArn);
-            this.matterAuditorRole = this.createMatterAuditorRole(prefix + MatterStack.MATTER_AUDITOR_ROLE_NAME, paaArn);
+            this.matterManagePAARole = this.createMatterManagePAARole(
+                prefix + MatterStack.MATTER_MANAGE_PAA_ROLE_NAME,
+                paaArn,
+                adminPrincipalArn
+            );
+            this.matterIssuePAIRole = this.createMatterIssuePAIRole(
+                prefix + MatterStack.MATTER_ISSUE_PAI_ROLE_NAME,
+                paaArn,
+                adminPrincipalArn
+            );
+            this.matterAuditorRole = this.createMatterAuditorRole(
+                prefix + MatterStack.MATTER_AUDITOR_ROLE_NAME,
+                paaArn,
+                auditorPrincipalArn
+            );
             this.matterAuditLoggingBackupRole = this.createMatterAuditLoggingBackupRole(prefix + MatterStack.MATTER_AUDIT_LOGGING_BACKUP_ROLE_NAME);
-            this.matterIssueDACRole = this.createMatterIssueDACRole(prefix + MatterStack.MATTER_ISSUE_DAC_ROLE);
+            this.matterIssueDACRole = this.createMatterIssueDACRole(
+                prefix + MatterStack.MATTER_ISSUE_DAC_ROLE,
+                dacIssuerPrincipalArn
+            );
         }
         else {
             // Create PAI
@@ -178,11 +237,7 @@ export class MatterStack extends Stack {
                 description: "The Organizational Unit associated with this PAI",
                 default: ''
             }).valueAsString;
-            let crlBucketName = new CfnParameter(this, 'crlBucketName', {
-                type: "String",
-                description: "The CRL Bucket Name for this PAI",
-                default: MatterStack.MATTER_PAI_CRL_BUCKET_NAME
-            }).valueAsString;
+            const crlBucketName = this.createCrlBucketNameParameter('PAI');
 
             const ouSet = new CfnCondition(this, "paiOUWasProvided", {
                 expression: Fn.conditionNot(Fn.conditionEquals(organizationalUnits, ''))
@@ -191,12 +246,33 @@ export class MatterStack extends Stack {
             const vendorId = this.getPaaVendorId(paaArn, paaRegion);
             const paaPem = this.getCertificatePem(id, paaArn, paaRegion);
             const validity = this.createPcaValidityStrings(validityInDays, validityEndDate);
-            const crlBucket = this.createMatterCrlBucket(MatterStack.MATTER_PAI_CRL_BUCKET_NAME, this.getCrlBucketName(crlBucketName, prefix));
+            const [crlBucket, crlDistributionDomainName] = this.createMatterCrlBucket(
+                MatterStack.MATTER_PAI_CRL_BUCKET_NAME,
+                this.getCrlBucketName(crlBucketName, prefix),
+                accessLogBucket,
+                crlDomainName,
+                crlCertificateArn
+            );
             for (let index = 0; index < parseInt(genPaiCnt); index++) {
                 const commonName = Fn.select(index, Fn.split(',', commonNames));
                 const organization = Fn.select(index, Fn.split(',', organizations));
                 const organizationalUnit = Fn.conditionIf(ouSet.logicalId, Fn.select(index, Fn.split(',', organizationalUnits)), '');
-                this.createPAI(commonName, crlBucket.bucketName, organization, organizationalUnit, ouSet, validity, vendorId, index, prodIds, prodIdsSet, paaArn, paaRegion, paaPem);
+                this.createPAI(
+                    commonName,
+                    crlBucket.bucketName,
+                    crlDistributionDomainName,
+                    organization,
+                    organizationalUnit,
+                    ouSet,
+                    validity,
+                    vendorId,
+                    index,
+                    prodIds,
+                    prodIdsSet,
+                    paaArn,
+                    paaRegion,
+                    paaPem
+                );
             }
 
             // Global resources.
@@ -210,14 +286,20 @@ export class MatterStack extends Stack {
                 MatterStack.MATTER_AUDIT_LOGGING_BACKUP_ROLE_NAME)
             this.matterIssueDACRole =
                 Role.fromRoleName(this, "MatterIssueDACRoleInPAIStack", MatterStack.MATTER_ISSUE_DAC_ROLE)
-            this.createDacIssuingLambda(dacValidityInDays);
+            this.createDacIssuingLambda(dacValidityInDays, accessLogBucket);
         }
+
+        accessLogBucket.grantRead(this.matterAuditorRole);
 
         // Regional resources shared between PAA and PAI stacks.
         const regionalSharedWithPAAStackResources: IConstruct[] = [];
         const [matterAuditLoggingBackupPlan, matterAuditLoggingBackupPlanTree] = this.createMatterAuditLoggingBackupPlan(prefix);
         regionalSharedWithPAAStackResources.push(...matterAuditLoggingBackupPlanTree);
-        const [matterAuditLoggingBucket, matterAuditLoggingBucketTree] = this.createMatterAuditLoggingBucket(prefix, matterAuditLoggingBackupPlan);
+        const [matterAuditLoggingBucket, matterAuditLoggingBucketTree] = this.createMatterAuditLoggingBucket(
+            prefix,
+            matterAuditLoggingBackupPlan,
+            accessLogBucket
+        );
         regionalSharedWithPAAStackResources.push(...matterAuditLoggingBucketTree);
         const [auditLogGroup, auditLogGroupTree] = this.createAuditLogGroup(prefix, root, matterAuditLoggingBucket, matterAuditLoggingBackupPlan);
         regionalSharedWithPAAStackResources.push(...auditLogGroupTree);
@@ -239,6 +321,110 @@ export class MatterStack extends Stack {
                 inst.cfnOptions.condition = createCondition;
             });
         }
+    }
+
+    private createPrincipalArnParameter(id: string, description: string): string {
+        return new CfnParameter(this, id, {
+            type: 'String',
+            description,
+            allowedPattern: '^arn:[a-z0-9-]+:iam::[0-9]{12}:(?:role|user)/[A-Za-z0-9+=,.@_/-]+$',
+            constraintDescription: 'must be an IAM role or user ARN'
+        }).valueAsString;
+    }
+
+    private createCrlBucketNameParameter(caType: string): string {
+        return new CfnParameter(this, 'crlBucketName', {
+            type: 'String',
+            description: `Optional CRL bucket name for this ${caType}; leave empty for a generated unique name.`,
+            default: '',
+            allowedPattern: '^$|^(?![0-9]+(?:\\.[0-9]+){3}$)(?!xn--)(?!sthree-)(?!amzn-s3-demo-)(?!.*\\.\\.)(?!.*\\.-)(?!.*-\\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$',
+            constraintDescription: 'must be empty or a valid 3-63 character S3 bucket name'
+        }).valueAsString;
+    }
+
+    private certificateAuthorityArn(): string {
+        return Arn.format({
+            service: 'acm-pca',
+            resource: 'certificate-authority',
+            resourceName: '*'
+        }, this);
+    }
+
+    private createAccessLogBucket(prefix: string): Bucket {
+        const bucket = new Bucket(this, prefix + 'MatterAccessLogs', {
+            versioned: true,
+            blockPublicAccess: {
+                blockPublicPolicy: true,
+                restrictPublicBuckets: true,
+                blockPublicAcls: true,
+                ignorePublicAcls: true
+            },
+            encryption: BucketEncryption.S3_MANAGED,
+            enforceSSL: true,
+            objectOwnership: ObjectOwnership.BUCKET_OWNER_ENFORCED,
+            removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE
+        });
+        bucket.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal('logging.s3.amazonaws.com')],
+            actions: ['s3:PutObject'],
+            resources: [bucket.arnForObjects('*')],
+            conditions: {
+                StringEquals: {
+                    'aws:SourceAccount': this.account
+                },
+                ArnLike: {
+                    'aws:SourceArn': Fn.join('', ['arn:', this.partition, ':s3:::*'])
+                }
+            }
+        }));
+        const cfnBucket = bucket.node.defaultChild as CfnBucket;
+        cfnBucket.cfnOptions.metadata = {
+            checkov: {
+                skip: [{
+                    id: 'CKV_AWS_18',
+                    comment: 'This dedicated log sink cannot recursively send S3 access logs to itself.'
+                }]
+            }
+        };
+        return bucket;
+    }
+
+    private configureServerAccessLogging(sourceBucket: Bucket, accessLogBucket: Bucket, prefix: string): void {
+        const cfnBucket = sourceBucket.node.defaultChild as CfnBucket;
+        cfnBucket.addPropertyOverride('LoggingConfiguration.DestinationBucketName', accessLogBucket.bucketName);
+        cfnBucket.addPropertyOverride('LoggingConfiguration.LogFilePrefix', prefix);
+    }
+
+    private createLogGroupKey(id: string, logGroupName: string): Key {
+        const key = new Key(this, id, {
+            enableKeyRotation: true,
+            removalPolicy: RemovalPolicy.RETAIN
+        });
+        const logGroupArn = Arn.format({
+            service: 'logs',
+            resource: 'log-group',
+            resourceName: `${logGroupName}:*`
+        }, this);
+        key.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal(`logs.${this.region}.${this.urlSuffix}`)],
+            actions: [
+                'kms:Encrypt',
+                'kms:Decrypt',
+                'kms:ReEncrypt*',
+                'kms:GenerateDataKey*',
+                'kms:DescribeKey'
+            ],
+            resources: ['*'],
+            conditions: {
+                ArnEquals: {
+                    'kms:EncryptionContext:aws:logs:arn': logGroupArn
+                },
+                StringEquals: {
+                    'kms:ViaService': `logs.${this.region}.${this.urlSuffix}`
+                }
+            }
+        }));
+        return key;
     }
 
     private getCrlBucketName(crlBucketName: string, prefix: string) {
@@ -311,9 +497,9 @@ export class MatterStack extends Stack {
     }
 
     // Creates the IAM role for issuing and revoking Device Attestation Certificates (DACs)
-    private createMatterIssueDACRole(roleName: string): Role {
+    private createMatterIssueDACRole(roleName: string, trustedPrincipalArn: string): Role {
         const matterIssueDACRole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: new ArnPrincipal(trustedPrincipalArn),
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });
@@ -330,58 +516,81 @@ export class MatterStack extends Stack {
     }
 
     private getPolicyStatementsForDACIssuance(): PolicyStatement[] {
+        const paiCertificateAuthorityArn = this.certificateAuthorityArn();
         return [
-            new PolicyStatement({ // Allow issuance of only DACs from PAIs
-                actions: ["acm-pca:IssueCertificate"],
+            new PolicyStatement({ // Allow issuance of only DACs from PAIs.
+                actions: ['acm-pca:IssueCertificate'],
                 effect: Effect.ALLOW,
-                resources: ["*"],
+                resources: [paiCertificateAuthorityArn],
                 conditions: {
                     StringLike: {
-                        "acm-pca:TemplateArn": "arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*"
+                        'acm-pca:TemplateArn': 'arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*'
                     },
                     StringEquals: {
-                        "aws:ResourceTag/matterCAType": "pai"
+                        'aws:ResourceTag/matterCAType': 'pai'
                     }
                 }
             }),
-            new PolicyStatement({ // Deny issuance of certs other than DACs
-                actions: ["acm-pca:IssueCertificate"],
+            new PolicyStatement({ // Explicitly deny issuance using any non-DAC template.
+                actions: ['acm-pca:IssueCertificate'],
                 effect: Effect.DENY,
-                resources: ["*"],
+                resources: [paiCertificateAuthorityArn],
                 conditions: {
                     StringNotLike: {
-                        "acm-pca:TemplateArn": "arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*"
-                    },
-                    StringEquals: {
-                        "aws:ResourceTag/matterCAType": "pai"
+                        'acm-pca:TemplateArn': 'arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*'
                     }
                 }
             }),
             new PolicyStatement({
-                actions: ["acm-pca:RevokeCertificate",
-                    "acm-pca:GetCertificate",
-                    "acm-pca:GetCertificateAuthorityCertificate",
-                    "acm-pca:DescribeCertificateAuthority"],
+                actions: [
+                    'acm-pca:RevokeCertificate',
+                    'acm-pca:GetCertificate',
+                    'acm-pca:GetCertificateAuthorityCertificate',
+                    'acm-pca:DescribeCertificateAuthority'
+                ],
                 effect: Effect.ALLOW,
-                resources: ["*"],
+                resources: [paiCertificateAuthorityArn],
                 conditions: {
                     StringEquals: {
-                        "aws:ResourceTag/matterCAType": "pai"
+                        'aws:ResourceTag/matterCAType': 'pai'
                     }
                 }
             }),
+            // ListCertificateAuthorities does not support resource-level permissions; scope it to this Region.
             new PolicyStatement({
-                actions: ["acm-pca:ListCertificateAuthorities"],
+                actions: ['acm-pca:ListCertificateAuthorities'],
                 effect: Effect.ALLOW,
-                resources: ["*"],
-            }),
+                resources: ['*'],
+                conditions: {
+                    StringEquals: {
+                        'aws:RequestedRegion': this.region
+                    }
+                }
+            })
         ];
     }
 
+    private getDacLambdaPolicyStatements(): PolicyStatement[] {
+        return [new PolicyStatement({
+            actions: [
+                'acm-pca:GetCertificateAuthorityCertificate',
+                'acm-pca:IssueCertificate',
+                'acm-pca:GetCertificate'
+            ],
+            effect: Effect.ALLOW,
+            resources: [this.certificateAuthorityArn()],
+            conditions: {
+                StringEquals: {
+                    'aws:ResourceTag/matterCAType': 'pai'
+                }
+            }
+        })];
+    }
+
 // Creates the IAM role for creating and managing Product Attestation Intermediates (PAIs)
-    private createMatterIssuePAIRole(roleName: string, paaArn: string): Role {
+    private createMatterIssuePAIRole(roleName: string, paaArn: string, trustedPrincipalArn: string): Role {
         const matterIssuePAIRole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: new ArnPrincipal(trustedPrincipalArn),
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });
@@ -419,7 +628,7 @@ export class MatterStack extends Stack {
                             "acm-pca:DescribeCertificateAuthority",
                             "acm-pca:GetCertificateAuthorityCsr"],
                         effect: Effect.ALLOW,
-                        resources: ["*"],
+                        resources: [this.certificateAuthorityArn()],
                         conditions: {
                             StringEquals : {
                                 "aws:ResourceTag/matterCAType": "pai"
@@ -434,12 +643,44 @@ export class MatterStack extends Stack {
                         effect: Effect.ALLOW,
                         resources: [paaArn],
                     }),
+                    // CreateCertificateAuthority does not support resource-level permissions; require the PAI tag and this Region.
                     new PolicyStatement({
-                        actions: ["acm-pca:ListCertificateAuthorities",
-                            "acm-pca:CreateCertificateAuthority",
-                            "acm-pca:TagCertificateAuthority"],
+                        actions: ['acm-pca:CreateCertificateAuthority'],
                         effect: Effect.ALLOW,
-                        resources: ["*"],
+                        resources: ['*'],
+                        conditions: {
+                            StringEquals: {
+                                'aws:RequestTag/matterCAType': 'pai',
+                                'aws:RequestedRegion': this.region
+                            },
+                            'ForAllValues:StringEquals': {
+                                'aws:TagKeys': ['matterCAType', MatterStack.matterPKITag]
+                            }
+                        }
+                    }),
+                    // ListCertificateAuthorities does not support resource-level permissions; scope it to this Region.
+                    new PolicyStatement({
+                        actions: ['acm-pca:ListCertificateAuthorities'],
+                        effect: Effect.ALLOW,
+                        resources: ['*'],
+                        conditions: {
+                            StringEquals: {
+                                'aws:RequestedRegion': this.region
+                            }
+                        }
+                    }),
+                    new PolicyStatement({
+                        actions: ['acm-pca:TagCertificateAuthority'],
+                        effect: Effect.ALLOW,
+                        resources: [this.certificateAuthorityArn()],
+                        conditions: {
+                            StringEquals: {
+                                'aws:ResourceTag/matterCAType': 'pai'
+                            },
+                            'ForAllValues:StringEquals': {
+                                'aws:TagKeys': ['matterCAType', MatterStack.matterPKITag]
+                            }
+                        }
                     }),
                 ],
             }),
@@ -449,9 +690,9 @@ export class MatterStack extends Stack {
     }
 
     // Creates the read-only IAM role for auditing the Matter PKI
-    private createMatterAuditorRole(roleName: string, paaArn: string): Role {
+    private createMatterAuditorRole(roleName: string, paaArn: string, trustedPrincipalArn: string): Role {
         const matterAuditorRole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: new ArnPrincipal(trustedPrincipalArn),
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });
@@ -485,7 +726,7 @@ export class MatterStack extends Stack {
                             "acm-pca:ListPermissions",
                             "acm-pca:ListTags"],
                         effect: Effect.ALLOW,
-                        resources: ["*"],
+                        resources: [this.certificateAuthorityArn()],
                         conditions: {
                             StringEquals : {
                                 "aws:ResourceTag/matterCAType": "pai"
@@ -505,9 +746,9 @@ export class MatterStack extends Stack {
     }
 
     // Creates the IAM role for managing Product Attestation Authorities (PAAs)
-    private createMatterManagePAARole(roleName: string, paaArn: string): Role {
+    private createMatterManagePAARole(roleName: string, paaArn: string, trustedPrincipalArn: string): Role {
         const matterManagePAARole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: new ArnPrincipal(trustedPrincipalArn),
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });
@@ -525,10 +766,16 @@ export class MatterStack extends Stack {
                         effect: Effect.ALLOW,
                         resources: [paaArn],
                     }),
+                    // ListCertificateAuthorities does not support resource-level permissions; scope it to this Region.
                     new PolicyStatement({
                         actions: ["acm-pca:ListCertificateAuthorities"],
                         effect: Effect.ALLOW,
                         resources: ["*"],
+                        conditions: {
+                            StringEquals: {
+                                'aws:RequestedRegion': this.region
+                            }
+                        }
                     }),
                 ],
             }),
@@ -545,8 +792,33 @@ export class MatterStack extends Stack {
             backupPlanName: prefix + "MatterAuditLoggingBackupPlan"
         });
         dependencies.push(plan);
+        const backupVaultKey = new Key(this, prefix + 'MatterAuditLoggingBackupVaultKey', {
+            enableKeyRotation: true,
+            removalPolicy: RemovalPolicy.RETAIN
+        });
+        backupVaultKey.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal('backup.amazonaws.com')],
+            actions: ['kms:GenerateDataKey*', 'kms:Decrypt', 'kms:DescribeKey'],
+            resources: ['*'],
+            conditions: {
+                StringEquals: {
+                    'aws:SourceAccount': this.account
+                },
+                ArnLike: {
+                    'aws:SourceArn': Arn.format({
+                        service: 'backup',
+                        resource: 'backup-vault',
+                        resourceName: '*'
+                    }, this)
+                }
+            }
+        }));
+        dependencies.push(backupVaultKey);
+
         const vault = new BackupVault(this, prefix + "MatterAuditLoggingBackupVault", {
-            backupVaultName: prefix + "MatterAuditLoggingBackupVault"
+            backupVaultName: prefix + "MatterAuditLoggingBackupVault",
+            encryptionKey: backupVaultKey,
+            removalPolicy: RemovalPolicy.RETAIN
         });
         dependencies.push(vault);
 
@@ -576,13 +848,34 @@ export class MatterStack extends Stack {
     }
 
     // Creates the S3 bucket and Glacier vault that will contain the logs and audit data for Matter PKI.
-    private createMatterAuditLoggingBucket(prefix: string, matterAuditLoggingBackupPlan: BackupPlan): [Bucket, IConstruct[]] {
+    private createMatterAuditLoggingBucket(
+        prefix: string,
+        matterAuditLoggingBackupPlan: BackupPlan,
+        accessLogBucket: Bucket
+    ): [Bucket, IConstruct[]] {
         const dependencies: IConstruct[] = [];
 
         const bucketKMSKey = new Key(this, 'MatterPKIAuditLogsKMSKey', {
-            enableKeyRotation: true
-        })
-        bucketKMSKey.grantEncrypt(new ServicePrincipal('cloudtrail.amazonaws.com'));
+            enableKeyRotation: true,
+            removalPolicy: RemovalPolicy.RETAIN
+        });
+        bucketKMSKey.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal('cloudtrail.amazonaws.com')],
+            actions: ['kms:GenerateDataKey*', 'kms:DescribeKey'],
+            resources: ['*'],
+            conditions: {
+                StringEquals: {
+                    'aws:SourceAccount': this.account
+                },
+                ArnLike: {
+                    'aws:SourceArn': Arn.format({
+                        service: 'cloudtrail',
+                        resource: 'trail',
+                        resourceName: '*'
+                    }, this)
+                }
+            }
+        }));
 
         dependencies.push(bucketKMSKey);
 
@@ -591,14 +884,16 @@ export class MatterStack extends Stack {
             blockPublicAccess: {
                 blockPublicPolicy: true,
                 restrictPublicBuckets: true,
-                blockPublicAcls: false,
-                ignorePublicAcls: false
+                blockPublicAcls: true,
+                ignorePublicAcls: true
             },
             encryption: BucketEncryption.KMS,
             encryptionKey: bucketKMSKey,
             enforceSSL: true,
+            removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE
         });
         dependencies.push(matterAuditLoggingBucket);
+        this.configureServerAccessLogging(matterAuditLoggingBucket, accessLogBucket, 'audit/');
 
         // Enable ObjectLock on S3 Bucket which makes objects write-once-read-many
         const cfnBucket = matterAuditLoggingBucket.node.defaultChild as CfnBucket;
@@ -633,6 +928,10 @@ export class MatterStack extends Stack {
             ],
         });
 
+        bucketKMSKey.grantEncryptDecrypt(this.matterAuditLoggingBackupRole);
+        if (this.matterAuditLoggingBackupRole.node.tryFindChild('Policy')) {
+            dependencies.push(this.matterAuditLoggingBackupRole.node.tryFindChild('Policy') as IConstruct);
+        }
         dependencies.push(matterAuditLoggingBackupPlan.addSelection("S3BackupSelection", {
             resources: [BackupResource.fromArn(matterAuditLoggingBucket.bucketArn)],
             role: this.matterAuditLoggingBackupRole
@@ -641,53 +940,95 @@ export class MatterStack extends Stack {
         return [matterAuditLoggingBucket, dependencies];
     }
 
-    // Creates the S3 bucket that will hold the CRLs for the Matter PKI.
-    private createMatterCrlBucket(bucketId: string, crlBucketName: string): Bucket {
+    // Creates the private S3 origin and public CloudFront endpoint that serve Matter CRLs.
+    private createMatterCrlBucket(
+        bucketId: string,
+        crlBucketName: string,
+        accessLogBucket: Bucket,
+        crlDomainName: string,
+        crlCertificateArn: string
+    ): [Bucket, string] {
         const matterCrlBucket = new Bucket(this, bucketId, {
-            versioned: false,
+            versioned: true,
             bucketName: crlBucketName,
             blockPublicAccess: {
-                blockPublicPolicy: false,
-                restrictPublicBuckets: false,
+                blockPublicPolicy: true,
+                restrictPublicBuckets: true,
                 blockPublicAcls: true,
                 ignorePublicAcls: true
             },
             encryption: BucketEncryption.S3_MANAGED,
             enforceSSL: true,
-            removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+            removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE
         });
 
-        Tags.of(matterCrlBucket).add(MatterStack.matterPKITag, "");
+        Tags.of(matterCrlBucket).add(MatterStack.matterPKITag, '');
+        this.configureServerAccessLogging(matterCrlBucket, accessLogBucket, 'crl/');
 
-        matterCrlBucket.grantPublicAccess("crl/*");
+        const pcaSourceArn = Arn.format({
+            service: 'acm-pca',
+            resource: 'certificate-authority',
+            resourceName: '*'
+        }, this);
+        const pcaPrincipal = new ServicePrincipal('acm-pca.amazonaws.com');
+        const pcaConditions = {
+            StringEquals: {'aws:SourceAccount': this.account},
+            ArnLike: {'aws:SourceArn': pcaSourceArn}
+        };
+        matterCrlBucket.addToResourcePolicy(new PolicyStatement({
+            actions: ['s3:GetBucketAcl', 's3:GetBucketLocation'],
+            effect: Effect.ALLOW,
+            resources: [matterCrlBucket.bucketArn],
+            principals: [pcaPrincipal],
+            conditions: pcaConditions
+        }));
+        matterCrlBucket.addToResourcePolicy(new PolicyStatement({
+            actions: ['s3:PutObject', 's3:PutObjectAcl'],
+            effect: Effect.ALLOW,
+            resources: [matterCrlBucket.arnForObjects('crl/*')],
+            principals: [pcaPrincipal],
+            conditions: pcaConditions
+        }));
 
-        matterCrlBucket.addToResourcePolicy(
-            new PolicyStatement({
-                actions: ["s3:GetBucketAcl",
-                    "s3:GetBucketLocation",
-                    "s3:PutObject",
-                    "s3:PutObjectAcl"],
-                effect: Effect.ALLOW,
-                resources: [matterCrlBucket.bucketArn, matterCrlBucket.arnForObjects('*')],
-                principals: [new ServicePrincipal('acm-pca.amazonaws.com')]
-            })
-        );
+        const distribution = new Distribution(this, `${bucketId}Distribution`, {
+            defaultBehavior: {
+                origin: S3BucketOrigin.withOriginAccessControl(matterCrlBucket),
+                allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+                viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS
+            },
+            certificate: Certificate.fromCertificateArn(
+                this,
+                `${bucketId}DistributionCertificate`,
+                crlCertificateArn
+            ),
+            domainNames: [crlDomainName],
+            minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021
+        });
 
+        new CfnOutput(this, 'CrlDistributionDomainName', {
+            value: distribution.distributionDomainName,
+            description: 'The CloudFront distribution domain to use as the DNS alias target.'
+        });
         new CfnOutput(this, 'CrlBucketUrl', {
-            value: matterCrlBucket.bucketWebsiteUrl,
-            description: 'The url of the S3 Bucket used for storing CRLs',
+            value: `https://${crlDomainName}/crl/`,
+            description: 'The public HTTPS endpoint used to retrieve CRLs through CloudFront.'
         });
 
-        return matterCrlBucket;
+        return [matterCrlBucket, crlDomainName];
     }
 
     // Creates the CloudWatch LogGroup where matter PKI audit logs will be filtered and displayed.
     public createAuditLogGroup(prefix: string, root: boolean, matterAuditLoggingBucket: Bucket, matterAuditLoggingBackupPlan: BackupPlan): [LogGroup, IConstruct[]] {
         const dependencies: IConstruct[] = []
+        const logGroupName = prefix + 'MatterAudit';
+        const logGroupKey = this.createLogGroupKey(prefix + 'MatterAuditLogGroupKey', logGroupName);
+        dependencies.push(logGroupKey);
 
         const logGroup = new LogGroup(this, prefix + "MatterAudit", {
-            logGroupName: prefix + "MatterAudit",
-            retention: RetentionDays.TWO_MONTHS
+            logGroupName,
+            encryptionKey: logGroupKey,
+            retention: RetentionDays.TWO_MONTHS,
+            removalPolicy: RemovalPolicy.RETAIN
         });
 
         dependencies.push(logGroup);
@@ -794,6 +1135,7 @@ export class MatterStack extends Stack {
 
     private createPAA(commonName: string,
                       crlBucketName: string,
+                      crlDistributionDomainName: string,
                       organization: string,
                       organizationalUnit: string,
                       validity: ICfnRuleConditionExpression,
@@ -848,6 +1190,7 @@ export class MatterStack extends Stack {
                     expirationInDays: 90,
                     s3ObjectAcl: "BUCKET_OWNER_FULL_CONTROL",
                     s3BucketName: crlBucketName,
+                    customCname: crlDistributionDomainName,
                     crlDistributionPointExtensionConfiguration: {
                         omitExtension: true
                     }
@@ -899,6 +1242,7 @@ export class MatterStack extends Stack {
 
     private createPAI(commonName: string,
                       crlBucketName: string,
+                      crlDistributionDomainName: string,
                       organization: string,
                       organizationalUnit: ICfnConditionExpression,
                       organizationalUnitSet: CfnCondition,
@@ -1013,6 +1357,7 @@ export class MatterStack extends Stack {
                     expirationInDays: 90,
                     s3ObjectAcl: "BUCKET_OWNER_FULL_CONTROL",
                     s3BucketName: crlBucketName,
+                    customCname: crlDistributionDomainName,
                     crlDistributionPointExtensionConfiguration: {
                         omitExtension: true
                     }
@@ -1071,7 +1416,7 @@ export class MatterStack extends Stack {
                     }
                 },
                 region: parentRegion,
-                physicalResourceId: {id: Date.now().toString()} // Update physical id to always fetch the latest version
+                physicalResourceId: PhysicalResourceId.fromResponse('CertificateArn')
             },
             policy: {
                 statements: [
@@ -1082,7 +1427,7 @@ export class MatterStack extends Stack {
                     }),
                 ],
             },
-            installLatestAwsSdk: true   // Standard, provided by Lambda, version doesn't have CustomExtensions!
+            installLatestAwsSdk: false   // Standard, provided by Lambda, version doesn't have CustomExtensions!
         }).getResponseField('CertificateArn');
 
         const certificate = new AwsCustomResource(this, 'CertificatePem' + id, {
@@ -1094,7 +1439,7 @@ export class MatterStack extends Stack {
                     CertificateAuthorityArn: parentCAArn
                 },
                 region: parentRegion,
-                physicalResourceId: {id: Date.now().toString()} // Update physical id to always fetch the latest version
+                physicalResourceId: PhysicalResourceId.of(Fn.join(':', [parentCAArn, caCertArn]))
             },
             policy: {
                 statements: [
@@ -1105,7 +1450,7 @@ export class MatterStack extends Stack {
                     }),
                 ],
             },
-            installLatestAwsSdk: true
+            installLatestAwsSdk: false
         }).getResponseField('Certificate');
 
         const caCertArnOutputName = 'CertArnPAI' + paiId!;
@@ -1147,7 +1492,7 @@ export class MatterStack extends Stack {
                     CertificateAuthorityArn: parentCAArn
                 },
                 region: parentRegion,
-                physicalResourceId: {id: Date.now().toString()} // Update physical id to always fetch the latest version
+                physicalResourceId: PhysicalResourceId.of(parentCAArn)
             },
             policy: {
                 statements: [
@@ -1158,66 +1503,91 @@ export class MatterStack extends Stack {
                     }),
                 ],
             },
-            installLatestAwsSdk: true
+            installLatestAwsSdk: false
         }).getResponseField('Certificate');
     }
 
-    private createDacIssuingLambda(dacValidityInDays: number) {
+    private createDacIssuingLambda(dacValidityInDays: number, accessLogBucket: Bucket) {
         const lambdaTimeout = Duration.minutes(1);
         const lambdaBatchSize = 5;
         const pcaIssueCertificateMaxTps = 25;
         const lambdaAvgExecTimeInSeconds = 11;
+        const dacLogGroupName = `${this.stackName}-DacIssuingLambda`;
+        const dacLogGroupKey = this.createLogGroupKey('DacIssuingLambdaLogGroupKey', dacLogGroupName);
+        const dacLogGroup = new LogGroup(this, 'DacIssuingLambdaLogGroup', {
+            logGroupName: dacLogGroupName,
+            encryptionKey: dacLogGroupKey,
+            retention: RetentionDays.TWO_MONTHS,
+            removalPolicy: RemovalPolicy.RETAIN
+        });
 
-        const s3ToSqs = new S3ToSqs(this, 'DacInputS3ToSQS', {
-            s3EventFilters: [
-                {prefix: '', suffix: '.csr'}
-            ],
-            queueProps: {
-                visibilityTimeout: Duration.minutes(lambdaTimeout.toMinutes() * 6),  // Lambda's recommended at least 6 times.
+        const dacBucket = new Bucket(this, 'DacInputBucket', {
+            versioned: true,
+            blockPublicAccess: {
+                blockPublicPolicy: true,
+                restrictPublicBuckets: true,
+                blockPublicAcls: true,
+                ignorePublicAcls: true
+            },
+            encryption: BucketEncryption.S3_MANAGED,
+            enforceSSL: true,
+            removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE
+        });
+        this.configureServerAccessLogging(dacBucket, accessLogBucket, 'dac/');
+
+        const deadLetterQueue = new Queue(this, 'DacDeadLetterQueue', {
+            encryption: QueueEncryption.KMS_MANAGED,
+            enforceSSL: true,
+            retentionPeriod: Duration.days(14)
+        });
+        const dacQueue = new Queue(this, 'DacQueue', {
+            encryption: QueueEncryption.KMS_MANAGED,
+            enforceSSL: true,
+            visibilityTimeout: Duration.minutes(lambdaTimeout.toMinutes() * 6),
+            deadLetterQueue: {
+                queue: deadLetterQueue,
+                maxReceiveCount: 5
             }
         });
-        Tags.of(s3ToSqs.sqsQueue).add(MatterStack.matterPKITag, "");
-        Tags.of(s3ToSqs.deadLetterQueue!.queue).add(MatterStack.matterPKITag, "");
-        Tags.of(s3ToSqs.s3Bucket!).add(MatterStack.matterPKITag, "");
-        Tags.of(s3ToSqs.s3LoggingBucket!).add(MatterStack.matterPKITag, "");
+        dacBucket.addEventNotification(
+            EventType.OBJECT_CREATED,
+            new SqsDestination(dacQueue),
+            {prefix: '', suffix: '.csr'}
+        );
+
+        Tags.of(dacQueue).add(MatterStack.matterPKITag, '');
+        Tags.of(deadLetterQueue).add(MatterStack.matterPKITag, '');
+        Tags.of(dacBucket).add(MatterStack.matterPKITag, '');
 
         new CfnOutput(this, 'DacBucketName', {
-            value: s3ToSqs.s3Bucket?.bucketName!,
-            description: 'Bucket to upload CSR PEM files, so the listening Lambda Function produces DACs for them.',
+            value: dacBucket.bucketName,
+            description: 'Bucket to upload CSR PEM files, so the listening Lambda Function produces DACs for them.'
         });
 
-        s3ToSqs.s3LoggingBucket?.grantRead(this.matterAuditorRole);
-
-        const sqsToLambda = new SqsToLambda(this, 'SqsToDacIssuingLambda', {
-            existingQueueObj: s3ToSqs.sqsQueue,
-            lambdaFunctionProps: {
-                // https://docs.aws.amazon.com/lambda/latest/dg/java-package.html#java-package-gradle
-                code: lambda.Code.fromAsset('lambda/build/distributions/lambda.zip'),
-                runtime: lambda.Runtime.JAVA_21,
-                handler: 'com.sample.Handler',
-
-                timeout: lambdaTimeout,
-                memorySize: 512,
-                reservedConcurrentExecutions: pcaIssueCertificateMaxTps / lambdaBatchSize * lambdaAvgExecTimeInSeconds,
-
-                logRetention: RetentionDays.TWO_MONTHS,
-                environment: {
-                    "dacValidityInDays": dacValidityInDays.toString()
-                }
-            },
-            maxReceiveCount: 5, // Number of retries
-            sqsEventSourceProps: {
-                reportBatchItemFailures: true,
-                batchSize: lambdaBatchSize,
-                enabled: true
+        const dacFunction = new lambda.Function(this, 'DacIssuingLambda', {
+            // https://docs.aws.amazon.com/lambda/latest/dg/java-package.html#java-package-gradle
+            code: lambda.Code.fromAsset('lambda/build/distributions/lambda.zip'),
+            runtime: lambda.Runtime.JAVA_21,
+            handler: 'com.sample.Handler',
+            timeout: lambdaTimeout,
+            memorySize: 512,
+            reservedConcurrentExecutions: pcaIssueCertificateMaxTps / lambdaBatchSize * lambdaAvgExecTimeInSeconds,
+            logGroup: dacLogGroup,
+            environment: {
+                dacValidityInDays: dacValidityInDays.toString()
             }
         });
-        Tags.of(sqsToLambda.lambdaFunction).add(MatterStack.matterPKITag, "");
+        dacFunction.addEventSource(new SqsEventSource(dacQueue, {
+            reportBatchItemFailures: true,
+            batchSize: lambdaBatchSize,
+            enabled: true
+        }));
+        Tags.of(dacFunction).add(MatterStack.matterPKITag, '');
 
-        s3ToSqs.s3Bucket!.grantReadWrite(sqsToLambda.lambdaFunction);
+        dacBucket.grantReadWrite(dacFunction);
 
-        for (const stmt of this.getPolicyStatementsForDACIssuance()) {
-            sqsToLambda.lambdaFunction.addToRolePolicy(stmt);
+        for (const stmt of this.getDacLambdaPolicyStatements()) {
+            dacFunction.addToRolePolicy(stmt);
         }
 
         const auditorLogGroupActions = ["logs:Describe*",
@@ -1227,11 +1597,11 @@ export class MatterStack extends Stack {
             "logs:StopQuery",
             "logs:TestMetricFilter",
             "logs:FilterLogEvents"]
-        sqsToLambda.lambdaFunction.logGroup.grant(this.matterAuditorRole, ...auditorLogGroupActions);
+        dacLogGroup.grant(this.matterAuditorRole, ...auditorLogGroupActions);
 
         new CfnOutput(this, 'DACIssuingLambdaFunctionName', {
-            value: sqsToLambda.lambdaFunction.functionName,
-            description: 'The name of the Lambda Function that issues DACs',
+            value: dacFunction.functionName,
+            description: 'The name of the Lambda Function that issues DACs'
         });
     }
 }

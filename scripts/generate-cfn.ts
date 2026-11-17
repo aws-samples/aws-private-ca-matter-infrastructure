@@ -51,7 +51,12 @@ function removeMetadata(value: unknown): void {
     }
 
     const record = value as Record<string, unknown>;
-    delete record.Metadata;
+    const metadata = record.Metadata as Record<string, unknown> | undefined;
+    if (metadata?.checkov === undefined) {
+        delete record.Metadata;
+    } else {
+        record.Metadata = {checkov: metadata.checkov};
+    }
     Object.values(record).forEach(removeMetadata);
 }
 

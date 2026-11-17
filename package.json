@@ -21,8 +21,6 @@
   },
   "devDependencies": {
     "@aws-sdk/client-acm-pca": "3.1163.0",
-    "@aws-solutions-constructs/aws-s3-sqs": "^2.x",
-    "@aws-solutions-constructs/aws-sqs-lambda": "^2.x",
     "@types/node": "^26.6.6",
     "aws-cdk": "2.x",
     "aws-cdk-lib": "2.x",

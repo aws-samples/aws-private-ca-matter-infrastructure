@@ -1,30 +1,75 @@
-Parameters:
-  validityInDays:
-    Type: Number
-    Default: 3650
-    Description: Validity in days for new PAA
-  validityEndDate:
-    Type: String
-    Default: ""
-    Description: Validity End Date, is optional and overrides validityInDays. It's in YYYYMMDDHHMMSS format.
-  vendorId:
-    Type: String
-    Description: The vendorId associated with this PAA. This must be a 4-digit hex value.
-  paaCommonName:
-    Type: String
-    Description: The Common Name for this PAA.
-  paaOrganization:
-    Type: String
-    Description: The Organization associated with this PAA.
-  paaOU:
-    Type: String
-    Default: ""
-    Description: The Organizational Unit associated with this PAA.
-  crlBucketName:
-    Type: String
-    Default: ""
-    Description: The CRL Bucket Name for this PAA
 Resources:
+  MatterAccessLogs05887D99:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_18
+            comment: This dedicated log sink cannot recursively send S3 access logs to itself.
+  MatterAccessLogsPolicyB08A16FF:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: MatterAccessLogs05887D99
+      PolicyDocument:
+        Statement:
+          - Action: s3:*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+            Effect: Deny
+            Principal:
+              AWS: "*"
+            Resource:
+              - Fn::GetAtt:
+                  - MatterAccessLogs05887D99
+                  - Arn
+              - Fn::Join:
+                  - ""
+                  - - Fn::GetAtt:
+                        - MatterAccessLogs05887D99
+                        - Arn
+                    - /*
+          - Action: s3:PutObject
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - :s3:::*
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Resource:
+              Fn::Join:
+                - ""
+                - - Fn::GetAtt:
+                      - MatterAccessLogs05887D99
+                      - Arn
+                  - /*
+        Version: 2012-10-17
   CustomLambdaFunctionUtilsCustomResourceProviderRole8D839507:
     Type: AWS::IAM::Role
     Properties:
@@ -82,14 +127,20 @@ Resources:
               - - ""
                 - Ref: crlBucketName
           - Ref: AWS::NoValue
+      LoggingConfiguration:
+        DestinationBucketName:
+          Ref: MatterAccessLogs05887D99
+        LogFilePrefix: crl/
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
-        BlockPublicPolicy: false
+        BlockPublicPolicy: true
         IgnorePublicAcls: true
-        RestrictPublicBuckets: false
+        RestrictPublicBuckets: true
       Tags:
         - Key: matterPKITag
           Value: ""
+      VersioningConfiguration:
+        Status: Enabled
     UpdateReplacePolicy: Retain
     DeletionPolicy: RetainExceptOnCreate
   mattercrlpaabucketPolicyA85D80D7:
@@ -116,10 +167,52 @@ Resources:
                         - mattercrlpaabucket48E65E17
                         - Arn
                     - /*
-          - Action: s3:GetObject
+          - Action:
+              - s3:GetBucketAcl
+              - s3:GetBucketLocation
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":acm-pca:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :certificate-authority/*
             Effect: Allow
             Principal:
-              AWS: "*"
+              Service: acm-pca.amazonaws.com
+            Resource:
+              Fn::GetAtt:
+                - mattercrlpaabucket48E65E17
+                - Arn
+          - Action:
+              - s3:PutObject
+              - s3:PutObjectAcl
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":acm-pca:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :certificate-authority/*
+            Effect: Allow
+            Principal:
+              Service: acm-pca.amazonaws.com
             Resource:
               Fn::Join:
                 - ""
@@ -127,25 +220,71 @@ Resources:
                       - mattercrlpaabucket48E65E17
                       - Arn
                   - /crl/*
-          - Action:
-              - s3:GetBucketAcl
-              - s3:GetBucketLocation
-              - s3:PutObject
-              - s3:PutObjectAcl
+          - Action: s3:GetObject
+            Condition:
+              StringEquals:
+                AWS:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":cloudfront::"
+                      - Ref: AWS::AccountId
+                      - :distribution/
+                      - Ref: mattercrlpaabucketDistributionE454EB96
             Effect: Allow
             Principal:
-              Service: acm-pca.amazonaws.com
+              Service: cloudfront.amazonaws.com
             Resource:
-              - Fn::GetAtt:
-                  - mattercrlpaabucket48E65E17
-                  - Arn
-              - Fn::Join:
-                  - ""
-                  - - Fn::GetAtt:
-                        - mattercrlpaabucket48E65E17
-                        - Arn
-                    - /*
+              Fn::Join:
+                - ""
+                - - Fn::GetAtt:
+                      - mattercrlpaabucket48E65E17
+                      - Arn
+                  - /*
         Version: 2012-10-17
+  mattercrlpaabucketDistributionOrigin1S3OriginAccessControl225F1318:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: MatterStackPAAmattercrlpaabuOrigin1S3OriginAccessControlC459D7CA
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  mattercrlpaabucketDistributionE454EB96:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Aliases:
+          - Ref: crlDomainName
+        DefaultCacheBehavior:
+          AllowedMethods:
+            - GET
+            - HEAD
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          Compress: true
+          TargetOriginId: MatterStackPAAmattercrlpaabucketDistributionOrigin1D29DA0D1
+          ViewerProtocolPolicy: redirect-to-https
+        Enabled: true
+        HttpVersion: http2
+        IPV6Enabled: true
+        Origins:
+          - DomainName:
+              Fn::GetAtt:
+                - mattercrlpaabucket48E65E17
+                - RegionalDomainName
+            Id: MatterStackPAAmattercrlpaabucketDistributionOrigin1D29DA0D1
+            OriginAccessControlId:
+              Fn::GetAtt:
+                - mattercrlpaabucketDistributionOrigin1S3OriginAccessControl225F1318
+                - Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        ViewerCertificate:
+          AcmCertificateArn:
+            Ref: crlCertificateArn
+          MinimumProtocolVersion: TLSv1.2_2021
+          SslSupportMethod: sni-only
   CAPAA:
     Type: AWS::ACMPCA::CertificateAuthority
     Properties:
@@ -155,6 +294,8 @@ Resources:
         CrlConfiguration:
           CrlDistributionPointExtensionConfiguration:
             OmitExtension: true
+          CustomCname:
+            Ref: crlDomainName
           Enabled: true
           ExpirationInDays: 90
           S3BucketName:
@@ -241,13 +382,7 @@ Resources:
             Effect: Allow
             Principal:
               AWS:
-                Fn::Join:
-                  - ""
-                  - - "arn:"
-                    - Ref: AWS::Partition
-                    - ":iam::"
-                    - Ref: AWS::AccountId
-                    - :root
+                Ref: adminPrincipalArn
         Version: 2012-10-17
       Path: /MatterPKI/
       RoleName: MatterManagePAARole
@@ -270,6 +405,10 @@ Resources:
                 - CAPAA
                 - Arn
           - Action: acm-pca:ListCertificateAuthorities
+            Condition:
+              StringEquals:
+                aws:RequestedRegion:
+                  Ref: AWS::Region
             Effect: Allow
             Resource: "*"
         Version: 2012-10-17
@@ -285,13 +424,7 @@ Resources:
             Effect: Allow
             Principal:
               AWS:
-                Fn::Join:
-                  - ""
-                  - - "arn:"
-                    - Ref: AWS::Partition
-                    - ":iam::"
-                    - Ref: AWS::AccountId
-                    - :root
+                Ref: adminPrincipalArn
         Version: 2012-10-17
       Path: /MatterPKI/
       RoleName: MatterIssuePAIRole
@@ -332,7 +465,16 @@ Resources:
               StringEquals:
                 aws:ResourceTag/matterCAType: pai
             Effect: Allow
-            Resource: "*"
+            Resource:
+              Fn::Join:
+                - ""
+                - - "arn:"
+                  - Ref: AWS::Partition
+                  - ":acm-pca:"
+                  - Ref: AWS::Region
+                  - ":"
+                  - Ref: AWS::AccountId
+                  - :certificate-authority/*
           - Action:
               - acm-pca:DescribeCertificateAuthority
               - acm-pca:GetCertificate
@@ -343,12 +485,44 @@ Resources:
               Fn::GetAtt:
                 - CAPAA
                 - Arn
-          - Action:
-              - acm-pca:CreateCertificateAuthority
-              - acm-pca:ListCertificateAuthorities
-              - acm-pca:TagCertificateAuthority
+          - Action: acm-pca:CreateCertificateAuthority
+            Condition:
+              StringEquals:
+                aws:RequestTag/matterCAType: pai
+                aws:RequestedRegion:
+                  Ref: AWS::Region
+              ForAllValues:StringEquals:
+                aws:TagKeys:
+                  - matterCAType
+                  - matterPKITag
             Effect: Allow
             Resource: "*"
+          - Action: acm-pca:ListCertificateAuthorities
+            Condition:
+              StringEquals:
+                aws:RequestedRegion:
+                  Ref: AWS::Region
+            Effect: Allow
+            Resource: "*"
+          - Action: acm-pca:TagCertificateAuthority
+            Condition:
+              StringEquals:
+                aws:ResourceTag/matterCAType: pai
+              ForAllValues:StringEquals:
+                aws:TagKeys:
+                  - matterCAType
+                  - matterPKITag
+            Effect: Allow
+            Resource:
+              Fn::Join:
+                - ""
+                - - "arn:"
+                  - Ref: AWS::Partition
+                  - ":acm-pca:"
+                  - Ref: AWS::Region
+                  - ":"
+                  - Ref: AWS::AccountId
+                  - :certificate-authority/*
         Version: 2012-10-17
       PolicyName: IssuePAICertEBF36D03
       Roles:
@@ -362,13 +536,7 @@ Resources:
             Effect: Allow
             Principal:
               AWS:
-                Fn::Join:
-                  - ""
-                  - - "arn:"
-                    - Ref: AWS::Partition
-                    - ":iam::"
-                    - Ref: AWS::AccountId
-                    - :root
+                Ref: auditorPrincipalArn
         Version: 2012-10-17
       Path: /MatterPKI/
       RoleName: MatterAuditorRole
@@ -380,6 +548,21 @@ Resources:
     Properties:
       PolicyDocument:
         Statement:
+          - Action:
+              - s3:GetBucket*
+              - s3:GetObject*
+              - s3:List*
+            Effect: Allow
+            Resource:
+              - Fn::GetAtt:
+                  - MatterAccessLogs05887D99
+                  - Arn
+              - Fn::Join:
+                  - ""
+                  - - Fn::GetAtt:
+                        - MatterAccessLogs05887D99
+                        - Arn
+                    - /*
           - Action:
               - logs:Describe*
               - logs:FilterLogEvents
@@ -431,7 +614,16 @@ Resources:
               StringEquals:
                 aws:ResourceTag/matterCAType: pai
             Effect: Allow
-            Resource: "*"
+            Resource:
+              Fn::Join:
+                - ""
+                - - "arn:"
+                  - Ref: AWS::Partition
+                  - ":acm-pca:"
+                  - Ref: AWS::Region
+                  - ":"
+                  - Ref: AWS::AccountId
+                  - :certificate-authority/*
         Version: 2012-10-17
       PolicyName: MatterAuditorD8BE1FAA
       Roles:
@@ -469,6 +661,25 @@ Resources:
               - :iam::aws:policy/AWSBackupServiceRolePolicyForS3Restore
       Path: /MatterPKI/
       RoleName: S3BackupRole
+  S3BackupRoleDefaultPolicy0B4AC6AC:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyDocument:
+        Statement:
+          - Action:
+              - kms:Decrypt
+              - kms:Encrypt
+              - kms:GenerateDataKey*
+              - kms:ReEncrypt*
+            Effect: Allow
+            Resource:
+              Fn::GetAtt:
+                - MatterPKIAuditLogsKMSKey8EB68491
+                - Arn
+        Version: 2012-10-17
+      PolicyName: S3BackupRoleDefaultPolicy0B4AC6AC
+      Roles:
+        - Ref: S3BackupRole5A829B6E
   MatterIssueDACRoleD87F8C18:
     Type: AWS::IAM::Role
     Properties:
@@ -478,13 +689,7 @@ Resources:
             Effect: Allow
             Principal:
               AWS:
-                Fn::Join:
-                  - ""
-                  - - "arn:"
-                    - Ref: AWS::Partition
-                    - ":iam::"
-                    - Ref: AWS::AccountId
-                    - :root
+                Ref: dacIssuerPrincipalArn
         Version: 2012-10-17
       Path: /MatterPKI/
       RoleName: MatterIssueDACRole
@@ -503,15 +708,31 @@ Resources:
               StringEquals:
                 aws:ResourceTag/matterCAType: pai
             Effect: Allow
-            Resource: "*"
+            Resource:
+              Fn::Join:
+                - ""
+                - - "arn:"
+                  - Ref: AWS::Partition
+                  - ":acm-pca:"
+                  - Ref: AWS::Region
+                  - ":"
+                  - Ref: AWS::AccountId
+                  - :certificate-authority/*
           - Action: acm-pca:IssueCertificate
             Condition:
               StringNotLike:
                 acm-pca:TemplateArn: arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*
-              StringEquals:
-                aws:ResourceTag/matterCAType: pai
             Effect: Deny
-            Resource: "*"
+            Resource:
+              Fn::Join:
+                - ""
+                - - "arn:"
+                  - Ref: AWS::Partition
+                  - ":acm-pca:"
+                  - Ref: AWS::Region
+                  - ":"
+                  - Ref: AWS::AccountId
+                  - :certificate-authority/*
           - Action:
               - acm-pca:DescribeCertificateAuthority
               - acm-pca:GetCertificate
@@ -521,8 +742,21 @@ Resources:
               StringEquals:
                 aws:ResourceTag/matterCAType: pai
             Effect: Allow
-            Resource: "*"
+            Resource:
+              Fn::Join:
+                - ""
+                - - "arn:"
+                  - Ref: AWS::Partition
+                  - ":acm-pca:"
+                  - Ref: AWS::Region
+                  - ":"
+                  - Ref: AWS::AccountId
+                  - :certificate-authority/*
           - Action: acm-pca:ListCertificateAuthorities
+            Condition:
+              StringEquals:
+                aws:RequestedRegion:
+                  Ref: AWS::Region
             Effect: Allow
             Resource: "*"
         Version: 2012-10-17
@@ -560,10 +794,58 @@ Resources:
               - matterpkiauditlogsB56DAB62
               - Arn
         SelectionName: S3BackupSelection
+  MatterAuditLoggingBackupVaultKey7AB0376E:
+    Type: AWS::KMS::Key
+    Properties:
+      EnableKeyRotation: true
+      KeyPolicy:
+        Statement:
+          - Action: kms:*
+            Effect: Allow
+            Principal:
+              AWS:
+                Fn::Join:
+                  - ""
+                  - - "arn:"
+                    - Ref: AWS::Partition
+                    - ":iam::"
+                    - Ref: AWS::AccountId
+                    - :root
+            Resource: "*"
+          - Action:
+              - kms:Decrypt
+              - kms:DescribeKey
+              - kms:GenerateDataKey*
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":backup:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :backup-vault/*
+            Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Resource: "*"
+        Version: 2012-10-17
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
   MatterAuditLoggingBackupVault52FF6D37:
     Type: AWS::Backup::BackupVault
     Properties:
       BackupVaultName: MatterAuditLoggingBackupVault
+      EncryptionKeyArn:
+        Fn::GetAtt:
+          - MatterAuditLoggingBackupVaultKey7AB0376E
+          - Arn
     UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
   MatterPKIAuditLogsKMSKey8EB68491:
@@ -585,9 +867,23 @@ Resources:
                     - :root
             Resource: "*"
           - Action:
-              - kms:Encrypt
+              - kms:DescribeKey
               - kms:GenerateDataKey*
-              - kms:ReEncrypt*
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":cloudtrail:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :trail/*
             Effect: Allow
             Principal:
               Service: cloudtrail.amazonaws.com
@@ -624,6 +920,10 @@ Resources:
             Transitions:
               - StorageClass: GLACIER
                 TransitionInDays: 60
+      LoggingConfiguration:
+        DestinationBucketName:
+          Ref: MatterAccessLogs05887D99
+        LogFilePrefix: audit/
       ObjectLockConfiguration:
         ObjectLockEnabled: Enabled
         Rule:
@@ -632,14 +932,14 @@ Resources:
             Days: 1827
       ObjectLockEnabled: true
       PublicAccessBlockConfiguration:
-        BlockPublicAcls: false
+        BlockPublicAcls: true
         BlockPublicPolicy: true
-        IgnorePublicAcls: false
+        IgnorePublicAcls: true
         RestrictPublicBuckets: true
       VersioningConfiguration:
         Status: Enabled
     UpdateReplacePolicy: Retain
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
   matterpkiauditlogsPolicyB878ED00:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -709,9 +1009,70 @@ Resources:
                   - Ref: AWS::AccountId
                   - /*
         Version: 2012-10-17
+  MatterAuditLogGroupKeyD22C90BA:
+    Type: AWS::KMS::Key
+    Properties:
+      EnableKeyRotation: true
+      KeyPolicy:
+        Statement:
+          - Action: kms:*
+            Effect: Allow
+            Principal:
+              AWS:
+                Fn::Join:
+                  - ""
+                  - - "arn:"
+                    - Ref: AWS::Partition
+                    - ":iam::"
+                    - Ref: AWS::AccountId
+                    - :root
+            Resource: "*"
+          - Action:
+              - kms:Decrypt
+              - kms:DescribeKey
+              - kms:Encrypt
+              - kms:GenerateDataKey*
+              - kms:ReEncrypt*
+            Condition:
+              ArnEquals:
+                kms:EncryptionContext:aws:logs:arn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":logs:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :log-group/MatterAudit:*
+              StringEquals:
+                kms:ViaService:
+                  Fn::Join:
+                    - ""
+                    - - logs.
+                      - Ref: AWS::Region
+                      - .
+                      - Ref: AWS::URLSuffix
+            Effect: Allow
+            Principal:
+              Service:
+                Fn::Join:
+                  - ""
+                  - - logs.
+                    - Ref: AWS::Region
+                    - .
+                    - Ref: AWS::URLSuffix
+            Resource: "*"
+        Version: 2012-10-17
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
   MatterAudit3BAC79D2:
     Type: AWS::Logs::LogGroup
     Properties:
+      KmsKeyId:
+        Fn::GetAtt:
+          - MatterAuditLogGroupKeyD22C90BA
+          - Arn
       LogGroupName: MatterAudit
       RetentionInDays: 60
     UpdateReplacePolicy: Retain
@@ -885,6 +1246,59 @@ Resources:
       - matterpkiauditlogsPolicyB878ED00
       - MatterAuditTrailLogsRoleDefaultPolicy5D8B82A7
       - MatterAuditTrailLogsRoleA5220186
+Parameters:
+  crlDomainName:
+    Type: String
+    AllowedPattern: ^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$
+    ConstraintDescription: must be a valid lowercase DNS name
+    Description: DNS name used by CloudFront and published in the CRL distribution point.
+  crlCertificateArn:
+    Type: String
+    AllowedPattern: ^arn:[a-z0-9-]+:acm:us-east-1:[0-9]{12}:certificate/[0-9a-fA-F-]{36}$
+    ConstraintDescription: must be an ACM certificate ARN from us-east-1
+    Description: ARN of the ACM certificate for the CRL domain; CloudFront requires the certificate in us-east-1.
+  adminPrincipalArn:
+    Type: String
+    AllowedPattern: ^arn:[a-z0-9-]+:iam::[0-9]{12}:(?:role|user)/[A-Za-z0-9+=,.@_/-]+$
+    ConstraintDescription: must be an IAM role or user ARN
+    Description: IAM role or user ARN trusted to administer the Matter PAA and issue PAIs.
+  auditorPrincipalArn:
+    Type: String
+    AllowedPattern: ^arn:[a-z0-9-]+:iam::[0-9]{12}:(?:role|user)/[A-Za-z0-9+=,.@_/-]+$
+    ConstraintDescription: must be an IAM role or user ARN
+    Description: IAM role or user ARN trusted to audit the Matter PKI.
+  dacIssuerPrincipalArn:
+    Type: String
+    AllowedPattern: ^arn:[a-z0-9-]+:iam::[0-9]{12}:(?:role|user)/[A-Za-z0-9+=,.@_/-]+$
+    ConstraintDescription: must be an IAM role or user ARN
+    Description: IAM role or user ARN trusted to issue and revoke Matter DACs.
+  validityInDays:
+    Type: Number
+    Default: 3650
+    Description: Validity in days for new PAA
+  validityEndDate:
+    Type: String
+    Default: ""
+    Description: Validity End Date, is optional and overrides validityInDays. It's in YYYYMMDDHHMMSS format.
+  vendorId:
+    Type: String
+    Description: The vendorId associated with this PAA. This must be a 4-digit hex value.
+  paaCommonName:
+    Type: String
+    Description: The Common Name for this PAA.
+  paaOrganization:
+    Type: String
+    Description: The Organization associated with this PAA.
+  paaOU:
+    Type: String
+    Default: ""
+    Description: The Organizational Unit associated with this PAA.
+  crlBucketName:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^(?![0-9]+(?:\.[0-9]+){3}$)(?!xn--)(?!sthree-)(?!amzn-s3-demo-)(?!.*\.\.)(?!.*\.-)(?!.*-\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+    ConstraintDescription: must be empty or a valid 3-63 character S3 bucket name
+    Description: Optional CRL bucket name for this PAA; leave empty for a generated unique name.
 Conditions:
   crlBucketNameProvided:
     Fn::Not:
@@ -902,12 +1316,20 @@ Conditions:
           - Ref: paaOU
           - ""
 Outputs:
-  CrlBucketUrl:
-    Description: The url of the S3 Bucket used for storing CRLs
+  CrlDistributionDomainName:
+    Description: The CloudFront distribution domain to use as the DNS alias target.
     Value:
       Fn::GetAtt:
-        - mattercrlpaabucket48E65E17
-        - WebsiteURL
+        - mattercrlpaabucketDistributionE454EB96
+        - DomainName
+  CrlBucketUrl:
+    Description: The public HTTPS endpoint used to retrieve CRLs through CloudFront.
+    Value:
+      Fn::Join:
+        - ""
+        - - https://
+          - Ref: crlDomainName
+          - /crl/
   PAACertArn:
     Description: The ARN of the PAA certificate
     Value:

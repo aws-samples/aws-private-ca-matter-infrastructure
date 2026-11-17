@@ -2,7 +2,7 @@
 
 This example demonstrates the use of AWS CDK to set up Public Key Infrastructure (PKI) infrastructure using AWS Private CA to help you meet the requirements of the Matter PKI Certificate Policy (CP) approved on December 19, 2022. Matter is a new standard for smart home security and device interoperability. Matter uses X.509 digital certificates to identify devices. Matter certificates can be issued only by CAs that comply with the Matter PKI Certificate Policy (CP). For more details about Matter, please see https://csa-iot.org/all-solutions/matter/.
 
-The `cdk.json` file in this module instructs the CDK Toolkit how to deploy this sample into your AWS account. You can use this example to create Matter Product Attestation Authorities (PAA), Product Attestion Intermediates (PAI), AWS Identity and Access Management (IAM) roles and configure logging and log retention. Please note that in order for the DCL to view your Certificate Authority's CRLs, you must disable Block Public Access for your account, please see https://docs.aws.amazon.com/AmazonS3/latest/userguide/configuring-block-public-access-account.html.
+The `cdk.json` file in this module instructs the CDK Toolkit how to deploy this sample into your AWS account. You can use this example to create Matter Product Attestation Authorities (PAA), Product Attestion Intermediates (PAI), AWS Identity and Access Management (IAM) roles and configure logging and log retention. Certificate revocation lists remain in a private S3 bucket with all Block Public Access controls enabled; a public CloudFront distribution uses origin access control (OAC), a deployer-owned DNS alias, and a `us-east-1` ACM certificate to serve CRLs over TLS 1.2 or later.
 
 ## Multi-Party authorization with Change Manager
 
@@ -51,6 +51,16 @@ cdk bootstrap
 ```
 
 ## Deploy
+
+### Required CRL domain and trusted principals
+
+Every PAA and PAI deployment requires `crlDomainName` and `crlCertificateArn`. The certificate must be issued or imported in ACM in `us-east-1`, cover the CRL domain, and remain valid while CloudFront serves CRLs. After deployment, create or update the public DNS alias for `crlDomainName` to the `CrlDistributionDomainName` stack output. The distribution redirects HTTP to HTTPS and enforces the `TLSv1.2_2021` security policy. S3 remains private with all four Block Public Access settings enabled.
+
+PAA deployments also require `adminPrincipalArn`, `auditorPrincipalArn`, and `dacIssuerPrincipalArn`. Supply specific IAM role or user ARNs; the generated operational roles trust only those principals.
+
+For an existing stack, provision the `us-east-1` certificate and validate control of the CRL domain before updating the stack. Include all new required parameters in the update, then change DNS to the new `CrlDistributionDomainName` only after the update succeeds. Keep the previous CRL endpoint available during DNS propagation. The update does not require weakening S3 Block Public Access.
+
+The examples below omit repeated parameters for readability. Add `--parameters crlDomainName=<CRL_DNS_NAME> --parameters crlCertificateArn=<US_EAST_1_ACM_CERTIFICATE_ARN>` to every command. For PAA commands, also add `--parameters adminPrincipalArn=<ADMIN_IAM_ARN> --parameters auditorPrincipalArn=<AUDITOR_IAM_ARN> --parameters dacIssuerPrincipalArn=<DAC_ISSUER_IAM_ARN>`.
 
 When deploying the application, you can configure it to support different use cases.
 1. To generate a new PAA
@@ -123,7 +133,12 @@ When deploying the application, you can configure it to support different use ca
 10. `--parameters paiCommonNames=<CN1>,<CN2>,...` - CommonNames (CN) are included in the Subjects of the PAIs. Note that the number of CommonNames provided should equal the `generatePaiCnt` parameter's value.
 11. `--parameters paiOrganizations=<O1>,<02>,...` - Organizations (O) are included in the Subjects of the PAIs. Note that the number of Organizations provided should equal the `generatePaiCnt` parameter's value.
 12. `--parameters paiOrganizationalUnits=<OU1>,<0U2>,...` - If set, these OrganizationalUnits (OU) are included in the Subjects of the PAIs. Note that the number of OrganizationalUnits provided should equal the `generatePaiCnt` parameter's value.
-13. `--parameters crlBucketName=<s3BucketName>` - If set, this sets the S3 Bucket name that your PAA/PAIs will use to store their CRLs.
+13. `--parameters crlBucketName=<s3BucketName>` - If set, this sets the S3 Bucket name that your PAA/PAIs will use to store their CRLs. Leave it unset to generate a globally unique name.
+14. `--parameters crlDomainName=<CRL_DNS_NAME>` - Required DNS name used as the CloudFront alias and CRL custom CNAME.
+15. `--parameters crlCertificateArn=<US_EAST_1_ACM_CERTIFICATE_ARN>` - Required ARN of the ACM certificate for the CRL domain in `us-east-1`.
+16. `--parameters adminPrincipalArn=<IAM_ARN>` - Required IAM role or user ARN trusted to administer the PAA and issue PAIs.
+17. `--parameters auditorPrincipalArn=<IAM_ARN>` - Required IAM role or user ARN trusted to audit the Matter PKI.
+18. `--parameters dacIssuerPrincipalArn=<IAM_ARN>` - Required IAM role or user ARN trusted to issue and revoke DACs.
 
 ### Context options
 1. `--context generatePaiCnt=<NUM>` - If set, `<NUM>` new PAIs derived from PAA are created.
@@ -136,33 +151,6 @@ The following list contains some of the values that are hard-coded into the infr
 1. `Audit Logging Bucket Object Retention` - Objects in the S3 audit logging bucket are retained for `5 years`.
 2. `Audit Logging Bucket Glacier Transition` - Object in the S3 audit logging bucket are transitioned to Glacier after `2 months`.
 3. `CloudWatch Log Group Retention` - Logs in the audit LogGroup are maintained in CloudWatch for `2 months`.
-
-## Troubleshooting
-
-### Public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.
-
-With the introduction of default public policy restriction your stack creating might fail with the following error: 
-
-> Resource handler returned message: "User: arn:aws:sts::<account>:assumed-role/<id>/AWSCloudFormation is not authorized to perform: s3:PutBucketPolicy on resource: "arn:aws:s3:::matterstackpaa-mattercrlpaabucket<id>" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access. (Service: S3, Status Code: 403, Request ID: <id>, Extended Request ID: <id>) (SDK Attempt Count: 1)" (RequestToken: <id>, HandlerErrorCode: AccessDenied)
-
-
-In such case check your account configuration
-```bash
-aws s3control get-public-access-block --account-id <account>
-```
-
-If `BlockPublicPolicy` is set to True, disable it with the following command
-```bash
-aws s3control put-public-access-block \
-  --account-id <account> \
-  --public-access-block-configuration \
-    "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=false,RestrictPublicBuckets=false"
-```
-
-Alternatively, disable public access by removing the following statement in the `createMatterCrlBucket()` function in matterStacks.ts
-```typescript
-matterCrlBucket.grantPublicAccess("crl/*");
-```
 
 ## Generate a CloudFormation Template
 

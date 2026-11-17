@@ -38,21 +38,21 @@ case "${os}/${architecture}" in
     Darwin/x86_64)
         guard_archive="cfn-guard-v3-x86_64-macos-latest.tar.gz"
         guard_directory="cfn-guard-v3-x86_64-macos-latest"
-        guard_sha256=""
+        guard_sha256="5089dfaa05a766cf118a020518e62f77eddbd43acf3a0b69d36b23175c6c6fda"
         gitleaks_archive="gitleaks_8.30.1_darwin_x64.tar.gz"
         trivy_archive="trivy_0.76.2_macOS-64bit.tar.gz"
         ;;
     Linux/aarch64|Linux/arm64)
         guard_archive="cfn-guard-v3-aarch64-linux-latest.tar.gz"
         guard_directory="cfn-guard-v3-aarch64-linux-latest"
-        guard_sha256=""
+        guard_sha256="cd378026dad0f865926ab1d1c082e2faf825f7fd888a9fe6b5c142cdf175c129"
         gitleaks_archive="gitleaks_8.30.1_linux_arm64.tar.gz"
         trivy_archive="trivy_0.76.2_Linux-ARM64.tar.gz"
         ;;
     Linux/x86_64)
         guard_archive="cfn-guard-v3-x86_64-linux-latest.tar.gz"
         guard_directory="cfn-guard-v3-x86_64-linux-latest"
-        guard_sha256=""
+        guard_sha256="8c66efb19c63e6c2bf26b9a41bbcf2f85baa8a937b01d350940194faaf64cf1d"
         gitleaks_archive="gitleaks_8.30.1_linux_x64.tar.gz"
         trivy_archive="trivy_0.76.2_Linux-64bit.tar.gz"
         ;;
@@ -72,9 +72,11 @@ require_version semgrep 1.175.0
 download_archive \
     "https://github.com/aws-cloudformation/cloudformation-guard/releases/download/3.2.1/${guard_archive}" \
     "${tool_directory}/${guard_archive}"
-if [[ -n "${guard_sha256}" ]]; then
-    printf '%s  %s\n' "${guard_sha256}" "${tool_directory}/${guard_archive}" | shasum -a 256 --check --status
+if [[ -z "${guard_sha256:-}" ]]; then
+    printf 'No CloudFormation Guard checksum is pinned for %s/%s.\n' "${os}" "${architecture}" >&2
+    exit 1
 fi
+printf '%s  %s\n' "${guard_sha256}" "${tool_directory}/${guard_archive}" | shasum -a 256 --check --status
 tar -xzf "${tool_directory}/${guard_archive}" -C "${tool_directory}"
 install -m 0755 "${tool_directory}/${guard_directory}/cfn-guard" "${tool_directory}/cfn-guard"
 
@@ -177,6 +179,11 @@ done
 
 if unzip -Z1 templates/assets/DACIssuingLambda.zip | grep -E 'previous-compilation-data|libcrypto\.so\.1\.1|libssl\.so\.1\.1' >/dev/null; then
     printf 'DACIssuingLambda.zip contains a prohibited stale build or OpenSSL 1.1 artifact.\n' >&2
+    exit 1
+fi
+chip_cert_mode="$(zipinfo -l templates/assets/DACIssuingLambda.zip chip-cert | awk '$NF == "chip-cert" { print substr($1, 1, 10) }')"
+if [[ "${chip_cert_mode}" != '-rwxr-xr-x' ]]; then
+    printf 'Expected chip-cert ZIP mode 0755, got: %s\n' "${chip_cert_mode:-missing}" >&2
     exit 1
 fi
 unzip -Z1 templates/assets/DACIssuingLambda.zip | grep -Fx 'com/sample/Handler.class' >/dev/null

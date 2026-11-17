@@ -81,7 +81,9 @@ end date is required. `paaOU` and `crlBucketName` are optional.
 ## Deploy the PAI template
 
 The generated PAI template creates two PAIs. Supply two comma-separated common
-names and organizations. `productIds` and `paiOrganizationalUnits` may be empty.
+names and organizations. The PAA certificate referenced by `paaArn` supplies the
+VID, so the PAI template has no separate `vendorId` parameter. `productIds` and
+`paiOrganizationalUnits` may be empty.
 
 ```shell
 aws cloudformation deploy \
@@ -93,7 +95,6 @@ aws cloudformation deploy \
     crlDomainName=<CRL_DNS_NAME> \
     crlCertificateArn=<US_EAST_1_ACM_CERTIFICATE_ARN> \
     paaArn=<PAA_ARN> \
-    vendorId=<VENDOR_ID> \
     productIds=<PRODUCT_ID_1>,<PRODUCT_ID_2> \
     validityInDays=<PAI_VALIDITY> \
     paiCommonNames=<PAI_COMMON_NAME_1>,<PAI_COMMON_NAME_2> \

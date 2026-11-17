@@ -59,6 +59,11 @@ tasks.register('buildZip', Zip) {
     archiveFileName = 'lambda.zip'
     destinationDirectory = layout.buildDirectory.dir('distributions')
     from sourceSets.main.output
+    filesMatching('chip-cert') {
+        permissions {
+            unix('755')
+        }
+    }
     into('lib') {
         from configurations.runtimeClasspath
     }

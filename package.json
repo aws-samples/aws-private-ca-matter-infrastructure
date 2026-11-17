@@ -19,9 +19,11 @@
     "url": "https://aws.amazon.com",
     "organization": true
   },
+  "dependencies": {
+    "@aws-sdk/client-acm-pca": "3.1163.0"
+  },
   "devDependencies": {
     "@aws-cdk/cloud-assembly-schema": "55.0.0",
-    "@aws-sdk/client-acm-pca": "3.1163.0",
     "@types/node": "^26.6.6",
     "aws-cdk": "2.x",
     "aws-cdk-lib": "2.x",

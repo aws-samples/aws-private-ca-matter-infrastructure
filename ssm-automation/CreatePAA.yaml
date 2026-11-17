@@ -27,20 +27,22 @@ parameters:
     type: String
     default: ''
   VendorId:
-    description: (Required) The VendorID to be included in the subject of the issued certificate.
+    description: (Required) The VendorID to be included in the subject of the issued certificate as exactly four hexadecimal digits.
     type: String
+    allowedPattern: '^[0-9A-Fa-f]{4}$'
   ValidityInYears:
     description: (Required) The number of years for which the PAA certificate will be valid.
     type: Integer
   AutomationAssumeRole:
     description: (Required) The role ARN to assume during automation execution.
     type: String
+    allowedPattern: '^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$'
 mainSteps:
   - name: GetCustomAttributes
     action: 'aws:executeScript'
     onFailure: Abort
     inputs:
-      Runtime: python3.7
+      Runtime: python3.11
       Handler: get_custom_attributes
       InputPayload:
         CommonName: '{{ CommonName }}'
@@ -88,6 +90,11 @@ mainSteps:
         Subject:
           CustomAttributes: '{{ GetCustomAttributes.CustomAttributes }}'
       CertificateAuthorityType: ROOT
+      Tags:
+        - Key: matterCAType
+          Value: paa
+        - Key: matterPKITag
+          Value: ''
     outputs:
       - Name: CertificateAuthorityArn
         Selector: $.CertificateAuthorityArn

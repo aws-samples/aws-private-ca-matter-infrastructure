@@ -23,6 +23,7 @@ parameters:
   PAAArn:
     description: (Required) The ARN of the Product Attestation Authority (PAA) CA from which this Product Attestation Intermediate (PAI) will be issued.
     type: String
+    allowedPattern: '^arn:(aws|aws-us-gov|aws-cn):acm-pca:[a-z0-9-]+:[0-9]{12}:certificate-authority/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
   CommonName:
     description: (Optional) The Common Name to be included in the subject of the issued certificate.
     type: String
@@ -32,23 +33,26 @@ parameters:
     type: String
     default: ''
   VendorId:
-    description: (Required) The VendorId to be included in the subject of the issued certificate. This must be the same as the VendorId in the PAA.
+    description: (Required) The VendorId to be included in the subject of the issued certificate. This must be the same four-digit hexadecimal VendorId as the PAA.
     type: String
+    allowedPattern: '^[0-9A-Fa-f]{4}$'
   ProductId:
-    description: (Required) The ProductId to be included in the subject of the issued certificate.
+    description: (Required) The ProductId to be included in the subject of the issued certificate as exactly four hexadecimal digits.
     type: String
+    allowedPattern: '^[0-9A-Fa-f]{4}$'
   ValidityInYears:
     description: (Required) The number of years for which the PAI certificate will be valid.
     type: Integer
   AutomationAssumeRole:
     description: (Required) The role ARN to assume during automation execution.
     type: String
+    allowedPattern: '^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$'
 mainSteps:
   - name: GetCustomAttributes
     action: 'aws:executeScript'
     onFailure: Abort
     inputs:
-      Runtime: python3.7
+      Runtime: python3.11
       Handler: get_custom_attributes
       InputPayload:
         CommonName: '{{ CommonName }}'
@@ -101,6 +105,11 @@ mainSteps:
         Subject:
           CustomAttributes: '{{ GetCustomAttributes.CustomAttributes }}'
       CertificateAuthorityType: SUBORDINATE
+      Tags:
+        - Key: matterCAType
+          Value: pai
+        - Key: matterPKITag
+          Value: ''
     outputs:
       - Name: CertificateAuthorityArn
         Selector: $.CertificateAuthorityArn

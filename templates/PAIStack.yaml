@@ -1,75 +1,80 @@
-Parameters:
-  productIds:
-    Type: String
-    Default: ""
-    Description: A comma-separated list of product IDs associated with PAIs. These must be 4-digit hex values.
-  validityInDays:
-    Type: Number
-    Default: 3600
-    Description: Validity in days for new PAI(s)
-  validityEndDate:
-    Type: String
-    Default: ""
-    Description: Validity End Date, is optional and overrides validityInDays. It's in YYYYMMDDHHMMSS format.
-  dacValidityInDays:
-    Type: Number
-    Description: Validity in days for DACs issued by the Lambda.
-  paaArn:
-    Type: String
-    Description: ARN of the PAA
-  paiCommonNames:
-    Type: String
-    Description: The Common Name for this PAI
-  paiOrganizations:
-    Type: String
-    Description: The Organization associated with this PAI
-  paiOrganizationalUnits:
-    Type: String
-    Default: ""
-    Description: The Organizational Unit associated with this PAI
-  crlBucketName:
-    Type: String
-    Default: matter-crl-pai-bucket
-    Description: The CRL Bucket Name for this PAI
-Conditions:
-  PidsWereProvided:
-    Fn::Not:
-      - Fn::Equals:
-          - Ref: productIds
-          - ""
-  paiOUWasProvided:
-    Fn::Not:
-      - Fn::Equals:
-          - Ref: paiOrganizationalUnits
-          - ""
-  ValidityEndDateWasProvided:
-    Fn::Not:
-      - Fn::Equals:
-          - Ref: validityEndDate
-          - ""
-  PaiPidAndOuWereProvided0:
-    Fn::And:
-      - Condition: PidsWereProvided
-      - Condition: paiOUWasProvided
-  PaiPidAndOuWereProvided1:
-    Fn::And:
-      - Condition: PidsWereProvided
-      - Condition: paiOUWasProvided
-  isMultiRegion:
-    Fn::Not:
-      - Fn::Equals:
-          - Ref: AWS::Region
-          - Fn::Select:
-              - 3
-              - Fn::Split:
-                  - ":"
-                  - Ref: paaArn
 Resources:
+  MatterAccessLogs05887D99:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_18
+            comment: This dedicated log sink cannot recursively send S3 access logs to itself.
+  MatterAccessLogsPolicyB08A16FF:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: MatterAccessLogs05887D99
+      PolicyDocument:
+        Statement:
+          - Action: s3:*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+            Effect: Deny
+            Principal:
+              AWS: "*"
+            Resource:
+              - Fn::GetAtt:
+                  - MatterAccessLogs05887D99
+                  - Arn
+              - Fn::Join:
+                  - ""
+                  - - Fn::GetAtt:
+                        - MatterAccessLogs05887D99
+                        - Arn
+                    - /*
+          - Action: s3:PutObject
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - :s3:::*
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Resource:
+              Fn::Join:
+                - ""
+                - - Fn::GetAtt:
+                      - MatterAccessLogs05887D99
+                      - Arn
+                  - /*
+        Version: 2012-10-17
   CustomLambdaFunctionUtilsCustomResourceProviderRole8D839507:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
-        Version: "2012-10-17"
+        Version: 2012-10-17
         Statement:
           - Action: sts:AssumeRole
             Effect: Allow
@@ -80,7 +85,7 @@ Resources:
       Policies:
         - PolicyName: Inline
           PolicyDocument:
-            Version: "2012-10-17"
+            Version: 2012-10-17
             Statement:
               - Effect: Allow
                 Action: acm-pca:DescribeCertificateAuthority
@@ -91,7 +96,7 @@ Resources:
     Properties:
       Code:
         S3Bucket:
-          Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
+          Ref: deploymentAssetsBucketName
         S3Key: LambdaFunctionUtils.zip
       Timeout: 900
       MemorySize: 128
@@ -100,7 +105,7 @@ Resources:
         Fn::GetAtt:
           - CustomLambdaFunctionUtilsCustomResourceProviderRole8D839507
           - Arn
-      Runtime: nodejs18.x
+      Runtime: nodejs22.x
       Description: Utility Lambda function
     DependsOn:
       - CustomLambdaFunctionUtilsCustomResourceProviderRole8D839507
@@ -157,7 +162,9 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779095"}}'
+            - '","physicalResourceId":{"id":"'
+            - Ref: paaArn
+            - '"}}'
       Update:
         Fn::Join:
           - ""
@@ -169,8 +176,10 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779095"}}'
-      InstallLatestAwsSdk: true
+            - '","physicalResourceId":{"id":"'
+            - Ref: paaArn
+            - '"}}'
+      InstallLatestAwsSdk: false
     DependsOn:
       - PaaPemMatterStackPAICustomResourcePolicy93FEF6DD
     UpdateReplacePolicy: Delete
@@ -184,7 +193,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: PaaPemMatterStackPAICustomResourcePolicy93FEF6DD
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -197,7 +206,7 @@ Resources:
             Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
       ManagedPolicyArns:
         - Fn::Join:
             - ""
@@ -209,14 +218,14 @@ Resources:
     Properties:
       Code:
         S3Bucket:
-          Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
+          Ref: deploymentAssetsBucketName
         S3Key: PcaAwsCall.zip
       Handler: index.handler
       Role:
         Fn::GetAtt:
           - AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
           - Arn
-      Runtime: nodejs18.x
+      Runtime: nodejs24.x
       Timeout: 120
     DependsOn:
       - AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -228,19 +237,29 @@ Resources:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
       BucketName:
-        Ref: crlBucketName
+        Fn::If:
+          - crlBucketNameProvided
+          - Fn::Join:
+              - ""
+              - - ""
+                - Ref: crlBucketName
+          - Ref: AWS::NoValue
+      LoggingConfiguration:
+        DestinationBucketName:
+          Ref: MatterAccessLogs05887D99
+        LogFilePrefix: crl/
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
-        BlockPublicPolicy: false
+        BlockPublicPolicy: true
         IgnorePublicAcls: true
-        RestrictPublicBuckets: false
+        RestrictPublicBuckets: true
       Tags:
-        - Key: aws-cdk:auto-delete-objects
-          Value: "true"
         - Key: matterPKITag
           Value: ""
-    UpdateReplacePolicy: Delete
-    DeletionPolicy: Delete
+      VersioningConfiguration:
+        Status: Enabled
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
   mattercrlpaibucketPolicyEE274CF0:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -266,30 +285,51 @@ Resources:
                         - Arn
                     - /*
           - Action:
-              - s3:DeleteObject*
-              - s3:GetBucket*
-              - s3:List*
-              - s3:PutBucketPolicy
+              - s3:GetBucketAcl
+              - s3:GetBucketLocation
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":acm-pca:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :certificate-authority/*
             Effect: Allow
             Principal:
-              AWS:
-                Fn::GetAtt:
-                  - CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092
-                  - Arn
+              Service: acm-pca.amazonaws.com
             Resource:
-              - Fn::GetAtt:
-                  - mattercrlpaibucket5737CA07
-                  - Arn
-              - Fn::Join:
-                  - ""
-                  - - Fn::GetAtt:
-                        - mattercrlpaibucket5737CA07
-                        - Arn
-                    - /*
-          - Action: s3:GetObject
+              Fn::GetAtt:
+                - mattercrlpaibucket5737CA07
+                - Arn
+          - Action:
+              - s3:PutObject
+              - s3:PutObjectAcl
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":acm-pca:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :certificate-authority/*
             Effect: Allow
             Principal:
-              AWS: "*"
+              Service: acm-pca.amazonaws.com
             Resource:
               Fn::Join:
                 - ""
@@ -297,73 +337,71 @@ Resources:
                       - mattercrlpaibucket5737CA07
                       - Arn
                   - /crl/*
-          - Action:
-              - s3:GetBucketAcl
-              - s3:GetBucketLocation
-              - s3:PutObject
-              - s3:PutObjectAcl
+          - Action: s3:GetObject
+            Condition:
+              StringEquals:
+                AWS:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":cloudfront::"
+                      - Ref: AWS::AccountId
+                      - :distribution/
+                      - Ref: mattercrlpaibucketDistributionD65C4B63
             Effect: Allow
             Principal:
-              Service: acm-pca.amazonaws.com
+              Service: cloudfront.amazonaws.com
             Resource:
-              - Fn::GetAtt:
-                  - mattercrlpaibucket5737CA07
-                  - Arn
-              - Fn::Join:
-                  - ""
-                  - - Fn::GetAtt:
-                        - mattercrlpaibucket5737CA07
-                        - Arn
-                    - /*
-        Version: "2012-10-17"
-  mattercrlpaibucketAutoDeleteObjectsCustomResourceA8D62043:
-    Type: Custom::S3AutoDeleteObjects
+              Fn::Join:
+                - ""
+                - - Fn::GetAtt:
+                      - mattercrlpaibucket5737CA07
+                      - Arn
+                  - /*
+        Version: 2012-10-17
+  mattercrlpaibucketDistributionOrigin1S3OriginAccessControl83D9EA9A:
+    Type: AWS::CloudFront::OriginAccessControl
     Properties:
-      ServiceToken:
-        Fn::GetAtt:
-          - CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F
-          - Arn
-      BucketName:
-        Ref: mattercrlpaibucket5737CA07
-    DependsOn:
-      - mattercrlpaibucketPolicyEE274CF0
-    UpdateReplacePolicy: Delete
-    DeletionPolicy: Delete
-  CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092:
-    Type: AWS::IAM::Role
+      OriginAccessControlConfig:
+        Name: MatterStackPAImattercrlpaibuOrigin1S3OriginAccessControl99AC9313
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  mattercrlpaibucketDistributionD65C4B63:
+    Type: AWS::CloudFront::Distribution
     Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Action: sts:AssumeRole
-            Effect: Allow
-            Principal:
-              Service: lambda.amazonaws.com
-      ManagedPolicyArns:
-        - Fn::Sub: arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-  CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F:
-    Type: AWS::Lambda::Function
-    Properties:
-      Code:
-        S3Bucket:
-          Fn::Sub: cdk-hnb659fds-assets-${AWS::AccountId}-${AWS::Region}
-        S3Key: b7f33614a69548d6bafe224d751a7ef238cde19097415e553fe8b63a4c8fd8a6.zip
-      Timeout: 900
-      MemorySize: 128
-      Handler: index.handler
-      Role:
-        Fn::GetAtt:
-          - CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092
-          - Arn
-      Runtime: nodejs18.x
-      Description:
-        Fn::Join:
-          - ""
-          - - "Lambda function for auto-deleting objects in "
-            - Ref: mattercrlpaibucket5737CA07
-            - " S3 bucket."
-    DependsOn:
-      - CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092
+      DistributionConfig:
+        Aliases:
+          - Ref: crlDomainName
+        DefaultCacheBehavior:
+          AllowedMethods:
+            - GET
+            - HEAD
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          Compress: true
+          TargetOriginId: MatterStackPAImattercrlpaibucketDistributionOrigin1E121F7C6
+          ViewerProtocolPolicy: redirect-to-https
+        Enabled: true
+        HttpVersion: http2
+        IPV6Enabled: true
+        Origins:
+          - DomainName:
+              Fn::GetAtt:
+                - mattercrlpaibucket5737CA07
+                - RegionalDomainName
+            Id: MatterStackPAImattercrlpaibucketDistributionOrigin1E121F7C6
+            OriginAccessControlId:
+              Fn::GetAtt:
+                - mattercrlpaibucketDistributionOrigin1S3OriginAccessControl83D9EA9A
+                - Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        ViewerCertificate:
+          AcmCertificateArn:
+            Ref: crlCertificateArn
+          MinimumProtocolVersion: TLSv1.2_2021
+          SslSupportMethod: sni-only
   CAPAI0:
     Type: AWS::ACMPCA::CertificateAuthority
     Properties:
@@ -373,6 +411,8 @@ Resources:
         CrlConfiguration:
           CrlDistributionPointExtensionConfiguration:
             OmitExtension: true
+          CustomCname:
+            Ref: crlDomainName
           Enabled: true
           ExpirationInDays: 90
           S3BucketName:
@@ -520,7 +560,8 @@ Resources:
         Fn::Join:
           - \n
           - Fn::Split:
-              - "\n"
+              - |+
+
               - Fn::GetAtt:
                   - CAPAI0
                   - CertificateSigningRequest
@@ -556,7 +597,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779226"}}'
+            - '","physicalResourceId":{"responsePath":"CertificateArn"}}'
       Update:
         Fn::Join:
           - ""
@@ -582,8 +623,8 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779226"}}'
-      InstallLatestAwsSdk: true
+            - '","physicalResourceId":{"responsePath":"CertificateArn"}}'
+      InstallLatestAwsSdk: false
     DependsOn:
       - CertificatePAI0CustomResourcePolicy48E777E4
     UpdateReplacePolicy: Delete
@@ -597,7 +638,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePAI0CustomResourcePolicy48E777E4
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -623,7 +664,14 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779228"}}'
+            - '","physicalResourceId":{"id":"'
+            - Fn::Join:
+                - ":"
+                - - Ref: paaArn
+                  - Fn::GetAtt:
+                      - CertificatePAI03F296F37
+                      - CertificateArn
+            - '"}}'
       Update:
         Fn::Join:
           - ""
@@ -639,8 +687,15 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779228"}}'
-      InstallLatestAwsSdk: true
+            - '","physicalResourceId":{"id":"'
+            - Fn::Join:
+                - ":"
+                - - Ref: paaArn
+                  - Fn::GetAtt:
+                      - CertificatePAI03F296F37
+                      - CertificateArn
+            - '"}}'
+      InstallLatestAwsSdk: false
     DependsOn:
       - CertificatePemPAI0CustomResourcePolicyBA6B7480
     UpdateReplacePolicy: Delete
@@ -654,7 +709,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePemPAI0CustomResourcePolicyBA6B7480
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -683,6 +738,8 @@ Resources:
         CrlConfiguration:
           CrlDistributionPointExtensionConfiguration:
             OmitExtension: true
+          CustomCname:
+            Ref: crlDomainName
           Enabled: true
           ExpirationInDays: 90
           S3BucketName:
@@ -830,7 +887,8 @@ Resources:
         Fn::Join:
           - \n
           - Fn::Split:
-              - "\n"
+              - |+
+
               - Fn::GetAtt:
                   - CAPAI1
                   - CertificateSigningRequest
@@ -866,7 +924,7 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
+            - '","physicalResourceId":{"responsePath":"CertificateArn"}}'
       Update:
         Fn::Join:
           - ""
@@ -892,8 +950,8 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
-      InstallLatestAwsSdk: true
+            - '","physicalResourceId":{"responsePath":"CertificateArn"}}'
+      InstallLatestAwsSdk: false
     DependsOn:
       - CertificatePAI1CustomResourcePolicy13F95E73
     UpdateReplacePolicy: Delete
@@ -907,7 +965,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePAI1CustomResourcePolicy13F95E73
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -933,7 +991,14 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
+            - '","physicalResourceId":{"id":"'
+            - Fn::Join:
+                - ":"
+                - - Ref: paaArn
+                  - Fn::GetAtt:
+                      - CertificatePAI1C5AB2E2B
+                      - CertificateArn
+            - '"}}'
       Update:
         Fn::Join:
           - ""
@@ -949,8 +1014,15 @@ Resources:
                 - Fn::Split:
                     - ":"
                     - Ref: paaArn
-            - '","physicalResourceId":{"id":"1708980779231"}}'
-      InstallLatestAwsSdk: true
+            - '","physicalResourceId":{"id":"'
+            - Fn::Join:
+                - ":"
+                - - Ref: paaArn
+                  - Fn::GetAtt:
+                      - CertificatePAI1C5AB2E2B
+                      - CertificateArn
+            - '"}}'
+      InstallLatestAwsSdk: false
     DependsOn:
       - CertificatePemPAI1CustomResourcePolicy83BE6455
     UpdateReplacePolicy: Delete
@@ -964,7 +1036,7 @@ Resources:
             Effect: Allow
             Resource:
               Ref: paaArn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: CertificatePemPAI1CustomResourcePolicy83BE6455
       Roles:
         - Ref: AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2
@@ -990,21 +1062,6 @@ Resources:
       PolicyDocument:
         Statement:
           - Action:
-              - s3:GetBucket*
-              - s3:GetObject*
-              - s3:List*
-            Effect: Allow
-            Resource:
-              - Fn::GetAtt:
-                  - DacInputS3ToSQSS3LoggingBucket92EDF008
-                  - Arn
-              - Fn::Join:
-                  - ""
-                  - - Fn::GetAtt:
-                        - DacInputS3ToSQSS3LoggingBucket92EDF008
-                        - Arn
-                    - /*
-          - Action:
               - logs:Describe*
               - logs:FilterLogEvents
               - logs:Get*
@@ -1015,222 +1072,52 @@ Resources:
             Effect: Allow
             Resource:
               - Fn::GetAtt:
+                  - DacIssuingLambdaLogGroup0858715C
+                  - Arn
+              - Fn::GetAtt:
                   - MatterAudit3BAC79D2
+                  - Arn
+          - Action:
+              - s3:GetBucket*
+              - s3:GetObject*
+              - s3:List*
+            Effect: Allow
+            Resource:
+              - Fn::GetAtt:
+                  - MatterAccessLogs05887D99
                   - Arn
               - Fn::Join:
                   - ""
-                  - - "arn:"
-                    - Ref: AWS::Partition
-                    - ":logs:"
-                    - Ref: AWS::Region
-                    - ":"
-                    - Ref: AWS::AccountId
-                    - ":log-group:"
-                    - Fn::GetAtt:
-                        - SqsToDacIssuingLambdaLambdaFunctionLogRetention3FB85518
-                        - LogGroupName
-                    - :*
-        Version: "2012-10-17"
+                  - - Fn::GetAtt:
+                        - MatterAccessLogs05887D99
+                        - Arn
+                    - /*
+        Version: 2012-10-17
       PolicyName: MatterAuditorRoleInPAIStackPolicyCE7DAB06
       Roles:
         - MatterAuditorRole
     Condition: isMultiRegion
-  DacInputS3ToSQSS3LoggingBucket92EDF008:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      Tags:
-        - Key: matterPKITag
-          Value: ""
-      VersioningConfiguration:
-        Status: Enabled
-    UpdateReplacePolicy: Retain
-    DeletionPolicy: Retain
-  DacInputS3ToSQSS3LoggingBucketPolicyD20E8C8F:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket:
-        Ref: DacInputS3ToSQSS3LoggingBucket92EDF008
-      PolicyDocument:
-        Statement:
-          - Action: s3:*
-            Condition:
-              Bool:
-                aws:SecureTransport: "false"
-            Effect: Deny
-            Principal:
-              AWS: "*"
-            Resource:
-              - Fn::GetAtt:
-                  - DacInputS3ToSQSS3LoggingBucket92EDF008
-                  - Arn
-              - Fn::Join:
-                  - ""
-                  - - Fn::GetAtt:
-                        - DacInputS3ToSQSS3LoggingBucket92EDF008
-                        - Arn
-                    - /*
-          - Action: s3:PutObject
-            Condition:
-              ArnLike:
-                aws:SourceArn:
-                  Fn::GetAtt:
-                    - DacInputS3ToSQSS3Bucket20254F8D
-                    - Arn
-              StringEquals:
-                aws:SourceAccount:
-                  Ref: AWS::AccountId
-            Effect: Allow
-            Principal:
-              Service: logging.s3.amazonaws.com
-            Resource:
-              Fn::Join:
-                - ""
-                - - Fn::GetAtt:
-                      - DacInputS3ToSQSS3LoggingBucket92EDF008
-                      - Arn
-                  - /*
-        Version: "2012-10-17"
-  DacInputS3ToSQSS3Bucket20254F8D:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-      LifecycleConfiguration:
-        Rules:
-          - NoncurrentVersionTransitions:
-              - StorageClass: GLACIER
-                TransitionInDays: 90
-            Status: Enabled
-      LoggingConfiguration:
-        DestinationBucketName:
-          Ref: DacInputS3ToSQSS3LoggingBucket92EDF008
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      Tags:
-        - Key: matterPKITag
-          Value: ""
-      VersioningConfiguration:
-        Status: Enabled
-    UpdateReplacePolicy: Retain
-    DeletionPolicy: Retain
-  DacInputS3ToSQSS3BucketPolicy910E9B56:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket:
-        Ref: DacInputS3ToSQSS3Bucket20254F8D
-      PolicyDocument:
-        Statement:
-          - Action: s3:*
-            Condition:
-              Bool:
-                aws:SecureTransport: "false"
-            Effect: Deny
-            Principal:
-              AWS: "*"
-            Resource:
-              - Fn::GetAtt:
-                  - DacInputS3ToSQSS3Bucket20254F8D
-                  - Arn
-              - Fn::Join:
-                  - ""
-                  - - Fn::GetAtt:
-                        - DacInputS3ToSQSS3Bucket20254F8D
-                        - Arn
-                    - /*
-        Version: "2012-10-17"
-  DacInputS3ToSQSS3BucketNotificationsFC78CCA7:
-    Type: Custom::S3BucketNotifications
-    Properties:
-      ServiceToken:
-        Fn::GetAtt:
-          - BucketNotificationsHandler050a0587b7544547bf325f094a3db8347ECC3691
-          - Arn
-      BucketName:
-        Ref: DacInputS3ToSQSS3Bucket20254F8D
-      NotificationConfiguration:
-        QueueConfigurations:
-          - Events:
-              - s3:ObjectCreated:*
-            Filter:
-              Key:
-                FilterRules:
-                  - Name: suffix
-                    Value: .csr
-            QueueArn:
-              Fn::GetAtt:
-                - DacInputS3ToSQSqueueD59411ED
-                - Arn
-      Managed: true
-    DependsOn:
-      - DacInputS3ToSQSqueuePolicy14406618
-      - DacInputS3ToSQSqueueD59411ED
-  DacInputS3ToSQSdeadLetterQueue9EBD583A:
-    Type: AWS::SQS::Queue
-    Properties:
-      KmsMasterKeyId: alias/aws/sqs
-      Tags:
-        - Key: matterPKITag
-          Value: ""
-    UpdateReplacePolicy: Delete
-    DeletionPolicy: Delete
-  DacInputS3ToSQSdeadLetterQueuePolicy82056AF4:
-    Type: AWS::SQS::QueuePolicy
+  MatterAuditLoggingBackupRoleInPAIStackPolicy3FDE597F:
+    Type: AWS::IAM::Policy
     Properties:
       PolicyDocument:
         Statement:
           - Action:
-              - sqs:AddPermission
-              - sqs:DeleteMessage
-              - sqs:GetQueueAttributes
-              - sqs:ReceiveMessage
-              - sqs:RemovePermission
-              - sqs:SendMessage
-              - sqs:SetQueueAttributes
+              - kms:Decrypt
+              - kms:Encrypt
+              - kms:GenerateDataKey*
+              - kms:ReEncrypt*
             Effect: Allow
-            Principal:
-              AWS:
-                Fn::Join:
-                  - ""
-                  - - "arn:"
-                    - Ref: AWS::Partition
-                    - ":iam::"
-                    - Ref: AWS::AccountId
-                    - :root
             Resource:
               Fn::GetAtt:
-                - DacInputS3ToSQSdeadLetterQueue9EBD583A
+                - MatterPKIAuditLogsKMSKey8EB68491
                 - Arn
-            Sid: QueueOwnerOnlyAccess
-          - Action: SQS:*
-            Condition:
-              Bool:
-                aws:SecureTransport: "false"
-            Effect: Deny
-            Principal:
-              AWS: "*"
-            Resource:
-              Fn::GetAtt:
-                - DacInputS3ToSQSdeadLetterQueue9EBD583A
-                - Arn
-            Sid: HttpsOnly
-        Version: "2012-10-17"
-      Queues:
-        - Ref: DacInputS3ToSQSdeadLetterQueue9EBD583A
-  DacInputS3ToSQSEncryptionKey0AD30D7E:
+        Version: 2012-10-17
+      PolicyName: MatterAuditLoggingBackupRoleInPAIStackPolicy3FDE597F
+      Roles:
+        - S3BackupRole
+    Condition: isMultiRegion
+  DacIssuingLambdaLogGroupKey41198DBF:
     Type: AWS::KMS::Key
     Properties:
       EnableKeyRotation: true
@@ -1250,77 +1137,162 @@ Resources:
             Resource: "*"
           - Action:
               - kms:Decrypt
+              - kms:DescribeKey
               - kms:Encrypt
               - kms:GenerateDataKey*
               - kms:ReEncrypt*
             Condition:
-              ArnLike:
-                aws:SourceArn:
-                  Fn::GetAtt:
-                    - DacInputS3ToSQSS3Bucket20254F8D
-                    - Arn
+              ArnEquals:
+                kms:EncryptionContext:aws:logs:arn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":logs:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :log-group/MatterStackPAI-DacIssuingLambda:*
+              StringEquals:
+                kms:ViaService:
+                  Fn::Join:
+                    - ""
+                    - - logs.
+                      - Ref: AWS::Region
+                      - .
+                      - Ref: AWS::URLSuffix
             Effect: Allow
             Principal:
-              Service: s3.amazonaws.com
+              Service:
+                Fn::Join:
+                  - ""
+                  - - logs.
+                    - Ref: AWS::Region
+                    - .
+                    - Ref: AWS::URLSuffix
             Resource: "*"
-          - Action:
-              - kms:Decrypt
-              - kms:GenerateDataKey*
-            Effect: Allow
-            Principal:
-              Service: s3.amazonaws.com
-            Resource: "*"
-        Version: "2012-10-17"
+        Version: 2012-10-17
     UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
-  DacInputS3ToSQSqueueD59411ED:
-    Type: AWS::SQS::Queue
+  DacIssuingLambdaLogGroup0858715C:
+    Type: AWS::Logs::LogGroup
     Properties:
-      KmsMasterKeyId:
+      KmsKeyId:
         Fn::GetAtt:
-          - DacInputS3ToSQSEncryptionKey0AD30D7E
+          - DacIssuingLambdaLogGroupKey41198DBF
           - Arn
-      RedrivePolicy:
-        deadLetterTargetArn:
-          Fn::GetAtt:
-            - DacInputS3ToSQSdeadLetterQueue9EBD583A
-            - Arn
-        maxReceiveCount: 15
+      LogGroupName: MatterStackPAI-DacIssuingLambda
+      RetentionInDays: 60
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
+  DacInputBucket9FDC8D24:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LoggingConfiguration:
+        DestinationBucketName:
+          Ref: MatterAccessLogs05887D99
+        LogFilePrefix: dac/
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
       Tags:
         - Key: matterPKITag
           Value: ""
-      VisibilityTimeout: 360
+      VersioningConfiguration:
+        Status: Enabled
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
+  DacInputBucketPolicy2D2BA31A:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: DacInputBucket9FDC8D24
+      PolicyDocument:
+        Statement:
+          - Action: s3:*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+            Effect: Deny
+            Principal:
+              AWS: "*"
+            Resource:
+              - Fn::GetAtt:
+                  - DacInputBucket9FDC8D24
+                  - Arn
+              - Fn::Join:
+                  - ""
+                  - - Fn::GetAtt:
+                        - DacInputBucket9FDC8D24
+                        - Arn
+                    - /*
+        Version: 2012-10-17
+  DacInputBucketNotificationsHandlerPolicy13409EC7:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyDocument:
+        Statement:
+          - Action: s3:PutBucketNotification
+            Effect: Allow
+            Resource:
+              Fn::GetAtt:
+                - DacInputBucket9FDC8D24
+                - Arn
+        Version: 2012-10-17
+      PolicyName: DacInputBucketNotificationsHandlerPolicy13409EC7
+      Roles:
+        - Ref: BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
+  DacInputBucketNotificationsED925D23:
+    Type: Custom::S3BucketNotifications
+    Properties:
+      ServiceToken:
+        Fn::GetAtt:
+          - BucketNotificationsHandler050a0587b7544547bf325f094a3db8347ECC3691
+          - Arn
+      BucketName:
+        Ref: DacInputBucket9FDC8D24
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Events:
+              - s3:ObjectCreated:*
+            Filter:
+              Key:
+                FilterRules:
+                  - Name: suffix
+                    Value: .csr
+            QueueArn:
+              Fn::GetAtt:
+                - DacQueue842A8D5C
+                - Arn
+      Managed: true
+      SkipDestinationValidation: false
+    DependsOn:
+      - DacInputBucketNotificationsHandlerPolicy13409EC7
+      - DacInputBucketPolicy2D2BA31A
+      - DacQueuePolicy9BE1D53B
+      - DacQueue842A8D5C
+  DacDeadLetterQueue881281C0:
+    Type: AWS::SQS::Queue
+    Properties:
+      KmsMasterKeyId: alias/aws/sqs
+      MessageRetentionPeriod: 1209600
+      Tags:
+        - Key: matterPKITag
+          Value: ""
     UpdateReplacePolicy: Delete
     DeletionPolicy: Delete
-  DacInputS3ToSQSqueuePolicy14406618:
+  DacDeadLetterQueuePolicy238E18C8:
     Type: AWS::SQS::QueuePolicy
     Properties:
       PolicyDocument:
         Statement:
-          - Action:
-              - sqs:AddPermission
-              - sqs:DeleteMessage
-              - sqs:GetQueueAttributes
-              - sqs:ReceiveMessage
-              - sqs:RemovePermission
-              - sqs:SendMessage
-              - sqs:SetQueueAttributes
-            Effect: Allow
-            Principal:
-              AWS:
-                Fn::Join:
-                  - ""
-                  - - "arn:"
-                    - Ref: AWS::Partition
-                    - ":iam::"
-                    - Ref: AWS::AccountId
-                    - :root
-            Resource:
-              Fn::GetAtt:
-                - DacInputS3ToSQSqueueD59411ED
-                - Arn
-            Sid: QueueOwnerOnlyAccess
-          - Action: SQS:*
+          - Action: sqs:*
             Condition:
               Bool:
                 aws:SecureTransport: "false"
@@ -1329,9 +1301,43 @@ Resources:
               AWS: "*"
             Resource:
               Fn::GetAtt:
-                - DacInputS3ToSQSqueueD59411ED
+                - DacDeadLetterQueue881281C0
                 - Arn
-            Sid: HttpsOnly
+        Version: 2012-10-17
+      Queues:
+        - Ref: DacDeadLetterQueue881281C0
+  DacQueue842A8D5C:
+    Type: AWS::SQS::Queue
+    Properties:
+      KmsMasterKeyId: alias/aws/sqs
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+            - DacDeadLetterQueue881281C0
+            - Arn
+        maxReceiveCount: 5
+      Tags:
+        - Key: matterPKITag
+          Value: ""
+      VisibilityTimeout: 360
+    UpdateReplacePolicy: Delete
+    DeletionPolicy: Delete
+  DacQueuePolicy9BE1D53B:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      PolicyDocument:
+        Statement:
+          - Action: sqs:*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+            Effect: Deny
+            Principal:
+              AWS: "*"
+            Resource:
+              Fn::GetAtt:
+                - DacQueue842A8D5C
+                - Arn
           - Action:
               - sqs:GetQueueAttributes
               - sqs:GetQueueUrl
@@ -1340,18 +1346,18 @@ Resources:
               ArnLike:
                 aws:SourceArn:
                   Fn::GetAtt:
-                    - DacInputS3ToSQSS3Bucket20254F8D
+                    - DacInputBucket9FDC8D24
                     - Arn
             Effect: Allow
             Principal:
               Service: s3.amazonaws.com
             Resource:
               Fn::GetAtt:
-                - DacInputS3ToSQSqueueD59411ED
+                - DacQueue842A8D5C
                 - Arn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       Queues:
-        - Ref: DacInputS3ToSQSqueueD59411ED
+        - Ref: DacQueue842A8D5C
   BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC:
     Type: AWS::IAM::Role
     Properties:
@@ -1361,31 +1367,19 @@ Resources:
             Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
       ManagedPolicyArns:
         - Fn::Join:
             - ""
             - - "arn:"
               - Ref: AWS::Partition
               - :iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-  BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleDefaultPolicy2CF63D36:
-    Type: AWS::IAM::Policy
-    Properties:
-      PolicyDocument:
-        Statement:
-          - Action: s3:PutBucketNotification
-            Effect: Allow
-            Resource: "*"
-        Version: "2012-10-17"
-      PolicyName: BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleDefaultPolicy2CF63D36
-      Roles:
-        - Ref: BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
   BucketNotificationsHandler050a0587b7544547bf325f094a3db8347ECC3691:
     Type: AWS::Lambda::Function
     Properties:
       Description: AWS CloudFormation handler for "Custom::S3BucketNotifications" resources (@aws-cdk/aws-s3)
       Code:
-        ZipFile: |
+        ZipFile: |-
           import boto3  # type: ignore
           import json
           import logging
@@ -1403,13 +1397,14 @@ Resources:
               props = event["ResourceProperties"]
               notification_configuration = props["NotificationConfiguration"]
               managed = props.get('Managed', 'true').lower() == 'true'
+              skipDestinationValidation = props.get('SkipDestinationValidation', 'false').lower() == 'true'
               stack_id = event['StackId']
               old = event.get("OldResourceProperties", {}).get("NotificationConfiguration", {})
               if managed:
                 config = handle_managed(event["RequestType"], notification_configuration)
               else:
                 config = handle_unmanaged(props["BucketName"], stack_id, event["RequestType"], notification_configuration, old)
-              s3.put_bucket_notification_configuration(Bucket=props["BucketName"], NotificationConfiguration=config)
+              s3.put_bucket_notification_configuration(Bucket=props["BucketName"], NotificationConfiguration=config, SkipDestinationValidation=skipDestinationValidation)
             except Exception as e:
               logging.exception("Failed to put bucket notification configuration")
               response_status = "FAILED"
@@ -1423,17 +1418,23 @@ Resources:
             return notification_configuration
 
           def handle_unmanaged(bucket, stack_id, request_type, notification_configuration, old):
+            def get_id(n):
+              n['Id'] = ''
+              sorted_notifications = sort_filter_rules(n)
+              strToHash=json.dumps(sorted_notifications, sort_keys=True).replace('"Name": "prefix"', '"Name": "Prefix"').replace('"Name": "suffix"', '"Name": "Suffix"')
+              return f"{stack_id}-{hash(strToHash)}"
             def with_id(n):
-              n['Id'] = f"{stack_id}-{hash(json.dumps(n, sort_keys=True))}"
+              n['Id'] = get_id(n)
               return n
 
             external_notifications = {}
             existing_notifications = s3.get_bucket_notification_configuration(Bucket=bucket)
             for t in CONFIGURATION_TYPES:
               if request_type == 'Update':
-                  ids = [with_id(n) for n in old.get(t, [])]
-                  old_incoming_ids = [n['Id'] for n in ids]
-                  external_notifications[t] = [n for n in existing_notifications.get(t, []) if not n['Id'] in old_incoming_ids]
+                  old_incoming_ids = [get_id(n) for n in old.get(t, [])]
+                  external_notifications[t] = [n for n in existing_notifications.get(t, []) if not get_id(n) in old_incoming_ids]
+              elif request_type == 'Delete':
+                  external_notifications[t] = [n for n in existing_notifications.get(t, []) if not n['Id'].startswith(f"{stack_id}-")]
               elif request_type == 'Create':
                   external_notifications[t] = [n for n in existing_notifications.get(t, [])]
             if EVENTBRIDGE_CONFIGURATION in existing_notifications:
@@ -1475,17 +1476,30 @@ Resources:
               print("Status code: " + response.reason)
             except Exception as e:
                 print("send(..) failed executing request.urlopen(..): " + str(e))
+
+          def sort_filter_rules(json_obj):
+            if not isinstance(json_obj, dict):
+                return json_obj
+            for key, value in json_obj.items():
+                if isinstance(value, dict):
+                    json_obj[key] = sort_filter_rules(value)
+                elif isinstance(value, list):
+                    json_obj[key] = [sort_filter_rules(item) for item in value]
+            if "Filter" in json_obj and "Key" in json_obj["Filter"] and "FilterRules" in json_obj["Filter"]["Key"]:
+                filter_rules = json_obj["Filter"]["Key"]["FilterRules"]
+                sorted_filter_rules = sorted(filter_rules, key=lambda x: x["Name"])
+                json_obj["Filter"]["Key"]["FilterRules"] = sorted_filter_rules
+            return json_obj
       Handler: index.handler
       Role:
         Fn::GetAtt:
           - BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
           - Arn
-      Runtime: python3.9
+      Runtime: python3.13
       Timeout: 300
     DependsOn:
-      - BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleDefaultPolicy2CF63D36
       - BucketNotificationsHandler050a0587b7544547bf325f094a3db834RoleB6FB88EC
-  SqsToDacIssuingLambdaLambdaFunctionServiceRoleB25CC72F:
+  DacIssuingLambdaServiceRole40061020:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -1494,38 +1508,21 @@ Resources:
             Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
-        Version: "2012-10-17"
-      Policies:
-        - PolicyDocument:
-            Statement:
-              - Action:
-                  - logs:CreateLogGroup
-                  - logs:CreateLogStream
-                  - logs:PutLogEvents
-                Effect: Allow
-                Resource:
-                  Fn::Join:
-                    - ""
-                    - - "arn:"
-                      - Ref: AWS::Partition
-                      - ":logs:"
-                      - Ref: AWS::Region
-                      - ":"
-                      - Ref: AWS::AccountId
-                      - :log-group:/aws/lambda/*
-            Version: "2012-10-17"
-          PolicyName: LambdaFunctionServiceRolePolicy
-  SqsToDacIssuingLambdaLambdaFunctionServiceRoleDefaultPolicy21809AD9:
+        Version: 2012-10-17
+      ManagedPolicyArns:
+        - Fn::Join:
+            - ""
+            - - "arn:"
+              - Ref: AWS::Partition
+              - :iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Tags:
+        - Key: matterPKITag
+          Value: ""
+  DacIssuingLambdaServiceRoleDefaultPolicyA4ED50C0:
     Type: AWS::IAM::Policy
     Properties:
       PolicyDocument:
         Statement:
-          - Action:
-              - acm-pca:ListCertificateAuthorities
-              - xray:PutTelemetryRecords
-              - xray:PutTraceSegments
-            Effect: Allow
-            Resource: "*"
           - Action:
               - sqs:ChangeMessageVisibility
               - sqs:DeleteMessage
@@ -1535,13 +1532,7 @@ Resources:
             Effect: Allow
             Resource:
               Fn::GetAtt:
-                - DacInputS3ToSQSqueueD59411ED
-                - Arn
-          - Action: kms:Decrypt
-            Effect: Allow
-            Resource:
-              Fn::GetAtt:
-                - DacInputS3ToSQSEncryptionKey0AD30D7E
+                - DacQueue842A8D5C
                 - Arn
           - Action:
               - s3:Abort*
@@ -1557,145 +1548,81 @@ Resources:
             Effect: Allow
             Resource:
               - Fn::GetAtt:
-                  - DacInputS3ToSQSS3Bucket20254F8D
+                  - DacInputBucket9FDC8D24
                   - Arn
               - Fn::Join:
                   - ""
                   - - Fn::GetAtt:
-                        - DacInputS3ToSQSS3Bucket20254F8D
+                        - DacInputBucket9FDC8D24
                         - Arn
                     - /*
-          - Action: acm-pca:IssueCertificate
-            Condition:
-              StringLike:
-                acm-pca:TemplateArn: arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*
-              StringEquals:
-                aws:ResourceTag/matterCAType: pai
-            Effect: Allow
-            Resource: "*"
-          - Action: acm-pca:IssueCertificate
-            Condition:
-              StringNotLike:
-                acm-pca:TemplateArn: arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*
-              StringEquals:
-                aws:ResourceTag/matterCAType: pai
-            Effect: Deny
-            Resource: "*"
           - Action:
-              - acm-pca:DescribeCertificateAuthority
               - acm-pca:GetCertificate
               - acm-pca:GetCertificateAuthorityCertificate
-              - acm-pca:RevokeCertificate
+              - acm-pca:IssueCertificate
             Condition:
               StringEquals:
                 aws:ResourceTag/matterCAType: pai
             Effect: Allow
-            Resource: "*"
-        Version: "2012-10-17"
-      PolicyName: SqsToDacIssuingLambdaLambdaFunctionServiceRoleDefaultPolicy21809AD9
+            Resource:
+              Fn::Join:
+                - ""
+                - - "arn:"
+                  - Ref: AWS::Partition
+                  - ":acm-pca:"
+                  - Ref: AWS::Region
+                  - ":"
+                  - Ref: AWS::AccountId
+                  - :certificate-authority/*
+        Version: 2012-10-17
+      PolicyName: DacIssuingLambdaServiceRoleDefaultPolicyA4ED50C0
       Roles:
-        - Ref: SqsToDacIssuingLambdaLambdaFunctionServiceRoleB25CC72F
-  SqsToDacIssuingLambdaLambdaFunction63CBA51A:
+        - Ref: DacIssuingLambdaServiceRole40061020
+  DacIssuingLambda08183299:
     Type: AWS::Lambda::Function
     Properties:
       Code:
         S3Bucket:
-          Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
+          Ref: deploymentAssetsBucketName
         S3Key: DACIssuingLambda.zip
       Environment:
         Variables:
           dacValidityInDays:
             Ref: dacValidityInDays
       Handler: com.sample.Handler
+      LoggingConfig:
+        LogGroup:
+          Ref: DacIssuingLambdaLogGroup0858715C
       MemorySize: 512
       ReservedConcurrentExecutions: 55
       Role:
         Fn::GetAtt:
-          - SqsToDacIssuingLambdaLambdaFunctionServiceRoleB25CC72F
+          - DacIssuingLambdaServiceRole40061020
           - Arn
-      Runtime: java11
+      Runtime: java21
       Tags:
         - Key: matterPKITag
           Value: ""
       Timeout: 60
-      TracingConfig:
-        Mode: Active
     DependsOn:
-      - SqsToDacIssuingLambdaLambdaFunctionServiceRoleDefaultPolicy21809AD9
-      - SqsToDacIssuingLambdaLambdaFunctionServiceRoleB25CC72F
-  SqsToDacIssuingLambdaLambdaFunctionLogRetention3FB85518:
-    Type: Custom::LogRetention
-    Properties:
-      ServiceToken:
-        Fn::GetAtt:
-          - LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A
-          - Arn
-      LogGroupName:
-        Fn::Join:
-          - ""
-          - - /aws/lambda/
-            - Ref: SqsToDacIssuingLambdaLambdaFunction63CBA51A
-      RetentionInDays: 60
-  SqsToDacIssuingLambdaLambdaFunctionSqsEventSourceMatterStackPAIDacInputS3ToSQSqueue334B7A2D9472359E:
+      - DacIssuingLambdaServiceRoleDefaultPolicyA4ED50C0
+      - DacIssuingLambdaServiceRole40061020
+  DacIssuingLambdaSqsEventSourceMatterStackPAIDacQueueFC85E4E904A59798:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
       BatchSize: 5
       Enabled: true
       EventSourceArn:
         Fn::GetAtt:
-          - DacInputS3ToSQSqueueD59411ED
+          - DacQueue842A8D5C
           - Arn
       FunctionName:
-        Ref: SqsToDacIssuingLambdaLambdaFunction63CBA51A
+        Ref: DacIssuingLambda08183299
       FunctionResponseTypes:
         - ReportBatchItemFailures
-  LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Statement:
-          - Action: sts:AssumeRole
-            Effect: Allow
-            Principal:
-              Service: lambda.amazonaws.com
-        Version: "2012-10-17"
-      ManagedPolicyArns:
-        - Fn::Join:
-            - ""
-            - - "arn:"
-              - Ref: AWS::Partition
-              - :iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-  LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB:
-    Type: AWS::IAM::Policy
-    Properties:
-      PolicyDocument:
-        Statement:
-          - Action:
-              - logs:DeleteRetentionPolicy
-              - logs:PutRetentionPolicy
-            Effect: Allow
-            Resource: "*"
-        Version: "2012-10-17"
-      PolicyName: LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB
-      Roles:
-        - Ref: LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB
-  LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A:
-    Type: AWS::Lambda::Function
-    Properties:
-      Handler: index.handler
-      Runtime: nodejs18.x
-      Timeout: 900
-      Code:
-        S3Bucket:
-          Fn::Sub: ${AWS::AccountId}-matter-cfn-deployment-assets
-        S3Key: LogRetentionLambda.zip
-      Role:
-        Fn::GetAtt:
-          - LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB
-          - Arn
-    DependsOn:
-      - LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB
-      - LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB
+      Tags:
+        - Key: matterPKITag
+          Value: ""
   MatterAuditLoggingBackupPlanE7841230:
     Type: AWS::Backup::BackupPlan
     Properties:
@@ -1733,10 +1660,59 @@ Resources:
               - Arn
         SelectionName: S3BackupSelection
     Condition: isMultiRegion
+  MatterAuditLoggingBackupVaultKey7AB0376E:
+    Type: AWS::KMS::Key
+    Properties:
+      EnableKeyRotation: true
+      KeyPolicy:
+        Statement:
+          - Action: kms:*
+            Effect: Allow
+            Principal:
+              AWS:
+                Fn::Join:
+                  - ""
+                  - - "arn:"
+                    - Ref: AWS::Partition
+                    - ":iam::"
+                    - Ref: AWS::AccountId
+                    - :root
+            Resource: "*"
+          - Action:
+              - kms:Decrypt
+              - kms:DescribeKey
+              - kms:GenerateDataKey*
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":backup:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :backup-vault/*
+            Effect: Allow
+            Principal:
+              Service: backup.amazonaws.com
+            Resource: "*"
+        Version: 2012-10-17
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
+    Condition: isMultiRegion
   MatterAuditLoggingBackupVault52FF6D37:
     Type: AWS::Backup::BackupVault
     Properties:
       BackupVaultName: MatterAuditLoggingBackupVault
+      EncryptionKeyArn:
+        Fn::GetAtt:
+          - MatterAuditLoggingBackupVaultKey7AB0376E
+          - Arn
     UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
     Condition: isMultiRegion
@@ -1759,9 +1735,23 @@ Resources:
                     - :root
             Resource: "*"
           - Action:
-              - kms:Encrypt
+              - kms:DescribeKey
               - kms:GenerateDataKey*
-              - kms:ReEncrypt*
+            Condition:
+              StringEquals:
+                aws:SourceAccount:
+                  Ref: AWS::AccountId
+              ArnLike:
+                aws:SourceArn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":cloudtrail:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :trail/*
             Effect: Allow
             Principal:
               Service: cloudtrail.amazonaws.com
@@ -1780,7 +1770,7 @@ Resources:
                     - Ref: AWS::AccountId
                     - :role/MatterAuditorRole
             Resource: "*"
-        Version: "2012-10-17"
+        Version: 2012-10-17
     UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
     Condition: isMultiRegion
@@ -1803,6 +1793,10 @@ Resources:
             Transitions:
               - StorageClass: GLACIER
                 TransitionInDays: 60
+      LoggingConfiguration:
+        DestinationBucketName:
+          Ref: MatterAccessLogs05887D99
+        LogFilePrefix: audit/
       ObjectLockConfiguration:
         ObjectLockEnabled: Enabled
         Rule:
@@ -1811,14 +1805,14 @@ Resources:
             Days: 1827
       ObjectLockEnabled: true
       PublicAccessBlockConfiguration:
-        BlockPublicAcls: false
+        BlockPublicAcls: true
         BlockPublicPolicy: true
-        IgnorePublicAcls: false
+        IgnorePublicAcls: true
         RestrictPublicBuckets: true
       VersioningConfiguration:
         Status: Enabled
     UpdateReplacePolicy: Retain
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
     Condition: isMultiRegion
   matterpkiauditlogsPolicyB878ED00:
     Type: AWS::S3::BucketPolicy
@@ -1892,11 +1886,73 @@ Resources:
                   - /AWSLogs/
                   - Ref: AWS::AccountId
                   - /*
-        Version: "2012-10-17"
+        Version: 2012-10-17
+    Condition: isMultiRegion
+  MatterAuditLogGroupKeyD22C90BA:
+    Type: AWS::KMS::Key
+    Properties:
+      EnableKeyRotation: true
+      KeyPolicy:
+        Statement:
+          - Action: kms:*
+            Effect: Allow
+            Principal:
+              AWS:
+                Fn::Join:
+                  - ""
+                  - - "arn:"
+                    - Ref: AWS::Partition
+                    - ":iam::"
+                    - Ref: AWS::AccountId
+                    - :root
+            Resource: "*"
+          - Action:
+              - kms:Decrypt
+              - kms:DescribeKey
+              - kms:Encrypt
+              - kms:GenerateDataKey*
+              - kms:ReEncrypt*
+            Condition:
+              ArnEquals:
+                kms:EncryptionContext:aws:logs:arn:
+                  Fn::Join:
+                    - ""
+                    - - "arn:"
+                      - Ref: AWS::Partition
+                      - ":logs:"
+                      - Ref: AWS::Region
+                      - ":"
+                      - Ref: AWS::AccountId
+                      - :log-group/MatterAudit:*
+              StringEquals:
+                kms:ViaService:
+                  Fn::Join:
+                    - ""
+                    - - logs.
+                      - Ref: AWS::Region
+                      - .
+                      - Ref: AWS::URLSuffix
+            Effect: Allow
+            Principal:
+              Service:
+                Fn::Join:
+                  - ""
+                  - - logs.
+                    - Ref: AWS::Region
+                    - .
+                    - Ref: AWS::URLSuffix
+            Resource: "*"
+        Version: 2012-10-17
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
     Condition: isMultiRegion
   MatterAudit3BAC79D2:
     Type: AWS::Logs::LogGroup
     Properties:
+      KmsKeyId:
+        Fn::GetAtt:
+          - MatterAuditLogGroupKeyD22C90BA
+          - Arn
       LogGroupName: MatterAudit
       RetentionInDays: 60
     UpdateReplacePolicy: Retain
@@ -1999,7 +2055,7 @@ Resources:
             Effect: Allow
             Principal:
               Service: cloudtrail.amazonaws.com
-        Version: "2012-10-17"
+        Version: 2012-10-17
   MatterAuditTrailLogsRoleDefaultPolicy5D8B82A7:
     Type: AWS::IAM::Policy
     Properties:
@@ -2013,7 +2069,7 @@ Resources:
               Fn::GetAtt:
                 - MatterAudit3BAC79D2
                 - Arn
-        Version: "2012-10-17"
+        Version: 2012-10-17
       PolicyName: MatterAuditTrailLogsRoleDefaultPolicy5D8B82A7
       Roles:
         - Ref: MatterAuditTrailLogsRoleA5220186
@@ -2054,13 +2110,109 @@ Resources:
       - MatterAuditTrailLogsRoleDefaultPolicy5D8B82A7
       - MatterAuditTrailLogsRoleA5220186
     Condition: isMultiRegion
+Parameters:
+  deploymentAssetsBucketName:
+    Type: String
+    Description: Name of the private S3 bucket containing the standalone Lambda ZIP assets.
+    AllowedPattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+    ConstraintDescription: must be a valid S3 bucket name
+  crlDomainName:
+    Type: String
+    AllowedPattern: ^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$
+    ConstraintDescription: must be a valid lowercase DNS name
+    Description: DNS name used by CloudFront and published in the CRL distribution point.
+  crlCertificateArn:
+    Type: String
+    AllowedPattern: ^arn:[a-z0-9-]+:acm:us-east-1:[0-9]{12}:certificate/[0-9a-fA-F-]{36}$
+    ConstraintDescription: must be an ACM certificate ARN from us-east-1
+    Description: ARN of the ACM certificate for the CRL domain; CloudFront requires the certificate in us-east-1.
+  productIds:
+    Type: String
+    Default: ""
+    Description: A comma-separated list of product IDs associated with PAIs. These must be 4-digit hex values.
+  validityInDays:
+    Type: Number
+    Default: 3600
+    Description: Validity in days for new PAI(s)
+  validityEndDate:
+    Type: String
+    Default: ""
+    Description: Validity End Date, is optional and overrides validityInDays. It's in YYYYMMDDHHMMSS format.
+  dacValidityInDays:
+    Type: Number
+    Description: Validity in days for DACs issued by the Lambda.
+  paaArn:
+    Type: String
+    Description: ARN of the PAA
+  paiCommonNames:
+    Type: String
+    Description: The Common Name for this PAI
+  paiOrganizations:
+    Type: String
+    Description: The Organization associated with this PAI
+  paiOrganizationalUnits:
+    Type: String
+    Default: ""
+    Description: The Organizational Unit associated with this PAI
+  crlBucketName:
+    Type: String
+    Default: ""
+    AllowedPattern: ^$|^(?![0-9]+(?:\.[0-9]+){3}$)(?!xn--)(?!sthree-)(?!amzn-s3-demo-)(?!.*\.\.)(?!.*\.-)(?!.*-\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+    ConstraintDescription: must be empty or a valid 3-63 character S3 bucket name
+    Description: Optional CRL bucket name for this PAI; leave empty for a generated unique name.
+Conditions:
+  PidsWereProvided:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: productIds
+          - ""
+  paiOUWasProvided:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: paiOrganizationalUnits
+          - ""
+  ValidityEndDateWasProvided:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: validityEndDate
+          - ""
+  crlBucketNameProvided:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: crlBucketName
+          - ""
+  PaiPidAndOuWereProvided0:
+    Fn::And:
+      - Condition: PidsWereProvided
+      - Condition: paiOUWasProvided
+  PaiPidAndOuWereProvided1:
+    Fn::And:
+      - Condition: PidsWereProvided
+      - Condition: paiOUWasProvided
+  isMultiRegion:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: AWS::Region
+          - Fn::Select:
+              - 3
+              - Fn::Split:
+                  - ":"
+                  - Ref: paaArn
 Outputs:
-  CrlBucketUrl:
-    Description: The url of the S3 Bucket used for storing CRLs
+  CrlDistributionDomainName:
+    Description: The CloudFront distribution domain to use as the DNS alias target.
     Value:
       Fn::GetAtt:
-        - mattercrlpaibucket5737CA07
-        - WebsiteURL
+        - mattercrlpaibucketDistributionD65C4B63
+        - DomainName
+  CrlBucketUrl:
+    Description: The public HTTPS endpoint used to retrieve CRLs through CloudFront.
+    Value:
+      Fn::Join:
+        - ""
+        - - https://
+          - Ref: crlDomainName
+          - /crl/
   CertArnPAI0:
     Description: The certificate Arn for PAI0
     Value:
@@ -2153,7 +2305,11 @@ Outputs:
               - CAPAI1
               - Arn
           - "&tab=certificate"
+  DacBucketName:
+    Description: Bucket to upload CSR PEM files, so the listening Lambda Function produces DACs for them.
+    Value:
+      Ref: DacInputBucket9FDC8D24
   DACIssuingLambdaFunctionName:
     Description: The name of the Lambda Function that issues DACs
     Value:
-      Ref: SqsToDacIssuingLambdaLambdaFunction63CBA51A
+      Ref: DacIssuingLambda08183299

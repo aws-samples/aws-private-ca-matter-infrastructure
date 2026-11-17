@@ -2,16 +2,50 @@
     "Version": "2012-10-17",
     "Statement": [
         {
+            "Sid": "CreateTaggedPAA",
+            "Effect": "Allow",
+            "Action": "acm-pca:CreateCertificateAuthority",
+            "Resource": "*",
+            "Condition": {
+                "StringEquals": {
+                    "aws:RequestTag/matterCAType": "paa",
+                    "aws:RequestTag/matterPKITag": ""
+                },
+                "ForAllValues:StringEquals": {
+                    "aws:TagKeys": [
+                        "matterCAType",
+                        "matterPKITag"
+                    ]
+                }
+            }
+        },
+        {
+            "Sid": "ManageTaggedPAA",
             "Effect": "Allow",
             "Action": [
                 "acm-pca:ImportCertificateAuthorityCertificate",
-                "acm-pca:IssueCertificate",
-                "acm-pca:CreateCertificateAuthority",
                 "acm-pca:GetCertificate",
                 "acm-pca:GetCertificateAuthorityCsr",
                 "acm-pca:DescribeCertificateAuthority"
             ],
-            "Resource": "*"
+            "Resource": "arn:<Partition>:acm-pca:*:<AccountID>:certificate-authority/*",
+            "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/matterCAType": "paa"
+                }
+            }
+        },
+        {
+            "Sid": "IssueRootCertificateForTaggedPAA",
+            "Effect": "Allow",
+            "Action": "acm-pca:IssueCertificate",
+            "Resource": "arn:<Partition>:acm-pca:*:<AccountID>:certificate-authority/*",
+            "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/matterCAType": "paa",
+                    "acm-pca:TemplateArn": "arn:aws:acm-pca:::template/RootCACertificate_APIPassthrough/V1"
+                }
+            }
         }
     ]
 }

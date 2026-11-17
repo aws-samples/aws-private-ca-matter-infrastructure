@@ -12,7 +12,7 @@
     "watch": "tsc -w",
     "test": "CDK_DEFAULT_ACCOUNT=123 CDK_DEFAULT_REGION=us-west-2 tsx --test test/*.test.ts",
     "cdk": "cdk",
-    "generateCfn": "tsx scripts/generate-cfn.ts"
+    "generateCfn": "node scripts/generate-templates.mjs"
   },
   "author": {
     "name": "Amazon Web Services",
@@ -20,6 +20,7 @@
     "organization": true
   },
   "devDependencies": {
+    "@aws-cdk/cloud-assembly-schema": "55.0.0",
     "@aws-sdk/client-acm-pca": "3.1163.0",
     "@types/node": "^26.6.6",
     "aws-cdk": "2.x",
@@ -31,7 +32,6 @@
     "typescript": "~6.0.3",
     "yaml": "^2.8.2"
   },
-  "dependencies": {},
   "overrides": {
     "glob": "^14.0.3",
     "minimatch": "^11.0.4"

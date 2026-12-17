@@ -1,0 +1,67 @@
+# Local CloudFormation controls for the Matter PKI standalone templates.
+# These rules cover the security categories represented in the authoritative scan.
+
+let s3_buckets = Resources.*[ Type == 'AWS::S3::Bucket' ]
+let cloudtrails = Resources.*[ Type == 'AWS::CloudTrail::Trail' ]
+let lambda_functions = Resources.*[ Type == 'AWS::Lambda::Function' ]
+let iam_roles_with_inline_policies = Resources.*[
+    Type == 'AWS::IAM::Role'
+    Properties.Policies exists
+]
+let iam_policies = Resources.*[ Type == 'AWS::IAM::Policy' ]
+let log_groups = Resources.*[ Type == 'AWS::Logs::LogGroup' ]
+
+rule s3_buckets_are_private_and_resilient when %s3_buckets !empty {
+    %s3_buckets.Properties {
+        BucketEncryption exists
+        VersioningConfiguration.Status == 'Enabled'
+        PublicAccessBlockConfiguration.BlockPublicAcls == true
+        PublicAccessBlockConfiguration.IgnorePublicAcls == true
+        PublicAccessBlockConfiguration.BlockPublicPolicy == true
+        PublicAccessBlockConfiguration.RestrictPublicBuckets == true
+    }
+}
+
+rule s3_buckets_record_access when %s3_buckets !empty {
+    %s3_buckets {
+        Properties.LoggingConfiguration exists or
+        Metadata.checkov exists
+    }
+}
+
+rule cloudtrail_is_protected when %cloudtrails !empty {
+    %cloudtrails.Properties {
+        EnableLogFileValidation == true
+        IncludeGlobalServiceEvents == true
+        IsLogging == true
+        KMSKeyId exists
+        CloudWatchLogsLogGroupArn exists
+    }
+}
+
+rule lambda_uses_supported_runtimes when %lambda_functions !empty {
+    %lambda_functions.Properties.Runtime IN ['java21', 'nodejs22.x', 'nodejs24.x', 'python3.13']
+}
+
+rule iam_roles_do_not_allow_wildcard_actions when %iam_roles_with_inline_policies !empty {
+    %iam_roles_with_inline_policies.Properties.Policies[*].PolicyDocument.Statement[*] {
+        when Effect == 'Allow' {
+            Action != '*'
+        }
+    }
+}
+
+rule iam_policies_do_not_allow_wildcard_actions when %iam_policies !empty {
+    %iam_policies.Properties.PolicyDocument.Statement[*] {
+        when Effect == 'Allow' {
+            Action != '*'
+        }
+    }
+}
+
+rule log_groups_are_encrypted_and_retained when %log_groups !empty {
+    %log_groups.Properties {
+        KmsKeyId exists
+        RetentionInDays exists
+    }
+}

@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public AWS Private CA key-algorithm identifier"
+regexTarget = "secret"
+regexes = ['''^EC_prime256v1$''']
+
+[[allowlists]]
+description = "Parsed S3 object-key field names, not a credential"
+regexTarget = "secret"
+regexes = ['''^s3Key\.key\.pcaArn$''']

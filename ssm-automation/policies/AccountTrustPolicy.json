@@ -4,10 +4,9 @@
         {
             "Effect": "Allow",
             "Principal": {
-                "AWS": "arn:aws:iam::<AccountID>:root"
+                "AWS": "<ApproverPrincipalArn>"
             },
-            "Action": "sts:AssumeRole",
-            "Condition": {}
+            "Action": "sts:AssumeRole"
         }
     ]
 }

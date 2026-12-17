@@ -41,16 +41,21 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.utils.Pair;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringReader;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -64,6 +69,10 @@ import java.util.stream.Stream;
 public class Handler implements RequestHandler<SQSEvent, SQSBatchResponse>{
 
   private static final String DEFAULT_VALIDITY_IN_DAYS = "1865";
+  private static final int MAX_CHIP_CERT_STDERR_BYTES = 8 * 1024;
+  private static final Path PAA_CERTIFICATE_PATH = Path.of("/tmp", "paa.pem");
+  private static final Path PAI_CERTIFICATE_PATH = Path.of("/tmp", "pai.pem");
+  private static final Path DAC_CERTIFICATE_PATH = Path.of("/tmp", "dac.pem");
 
   private final JsonDeserializer<DateTime> dateTimeDeserializer =
           (json, typeOfT, context) -> DateTime.parse(json.getAsString());
@@ -83,9 +92,32 @@ public class Handler implements RequestHandler<SQSEvent, SQSBatchResponse>{
             .credentialsProvider(credentialsProvider)
             .build();
     issueDeviceAttestationCertificate = new IssueDeviceAttestationCertificate(pcaClient);
-    procBuilder = new ProcessBuilder(
-            List.of(System.getProperty("user.dir") + "/chip-cert", "validate-att-cert",
-                    "--paa", "/tmp/paa.pem", "--pai", "/tmp/pai.pem", "--dac", "/tmp/dac.pem"));
+    procBuilder = createChipCertProcessBuilder(Path.of(System.getProperty("user.dir")));
+  }
+
+  static ProcessBuilder createChipCertProcessBuilder(@NonNull final Path taskRoot) {
+    final Path chipCertPath;
+    try {
+      chipCertPath = taskRoot.resolve("chip-cert").toRealPath();
+    } catch (IOException ex) {
+      throw new IllegalStateException("chip-cert binary could not be resolved", ex);
+    }
+
+    if (!Files.isRegularFile(chipCertPath) || !Files.isExecutable(chipCertPath)) {
+      throw new IllegalStateException("chip-cert binary is not a regular executable file: " + chipCertPath);
+    }
+
+    final ProcessBuilder processBuilder = new ProcessBuilder();
+    final List<String> command = processBuilder.command();
+    command.add(chipCertPath.toString());
+    command.add("validate-att-cert");
+    command.add("--paa");
+    command.add(PAA_CERTIFICATE_PATH.toString());
+    command.add("--pai");
+    command.add(PAI_CERTIFICATE_PATH.toString());
+    command.add("--dac");
+    command.add(DAC_CERTIFICATE_PATH.toString());
+    return processBuilder;
   }
 
   private static class S3Structure {
@@ -274,22 +306,13 @@ public class Handler implements RequestHandler<SQSEvent, SQSBatchResponse>{
 
         // Validate using chip-cert tool.
         try {
-          writeFile(paaPem, "/tmp/paa.pem");
-          writeFile(paiPem, "/tmp/pai.pem");
-          writeFile(certificate, "/tmp/dac.pem");
+          writeFile(paaPem, PAA_CERTIFICATE_PATH.toString());
+          writeFile(paiPem, PAI_CERTIFICATE_PATH.toString());
+          writeFile(certificate, DAC_CERTIFICATE_PATH.toString());
 
-          val proc = procBuilder.start();
-          val errCode = proc.waitFor();
-          if (errCode != 0) {
-            var output = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
-            val regexPatter = Pattern.compile("(\\d+)$");
-            val regexMatcher = regexPatter.matcher(output);
-            if (regexMatcher.find()) {
-              output += ": " + AttestationVerificationResult.getName(Integer.parseInt(regexMatcher.group()));
-            }
-            throw new RuntimeException("chip-cert validation failed with: " + output);
-          }
-        } catch (IOException | RuntimeException | InterruptedException ex) {
+          validateCertificateChain();
+        } catch (InterruptedException ex) {
+          Thread.currentThread().interrupt();
           val errMessage = "Skipping CSR " + bucket + '/' + paiRequests + " due to " + printException(ex);
           logger.log(errMessage);
 
@@ -300,7 +323,19 @@ public class Handler implements RequestHandler<SQSEvent, SQSBatchResponse>{
             logger.log("Couldn't create .err file due to " + printException(s3Ex));
           }
 
-          if (!(ex instanceof IOException) && !(ex instanceof InterruptedException)) {
+          continue;
+        } catch (IOException | RuntimeException ex) {
+          val errMessage = "Skipping CSR " + bucket + '/' + paiRequests + " due to " + printException(ex);
+          logger.log(errMessage);
+
+          try {
+            final String resultKey = key.genOutputKey("err");
+            storeResult(bucket, resultKey, errMessage, s3Client);
+          } catch (Exception s3Ex) {
+            logger.log("Couldn't create .err file due to " + printException(s3Ex));
+          }
+
+          if (!(ex instanceof IOException)) {
             batchItemFailures.add(new SQSBatchResponse.BatchItemFailure(request.messageId));
           }
 
@@ -326,6 +361,61 @@ public class Handler implements RequestHandler<SQSEvent, SQSBatchResponse>{
     }
 
     return new SQSBatchResponse(batchItemFailures);
+  }
+
+  private void validateCertificateChain() throws IOException, InterruptedException {
+    final Process process = procBuilder.start();
+    final ByteArrayOutputStream stderr = new ByteArrayOutputStream(MAX_CHIP_CERT_STDERR_BYTES);
+    final AtomicReference<IOException> readFailure = new AtomicReference<>();
+    final Thread stderrReader = Thread.ofVirtual().start(() -> {
+      try {
+        copyBounded(process.getErrorStream(), stderr);
+      } catch (IOException ex) {
+        readFailure.set(ex);
+      }
+    });
+
+    final int errorCode;
+    try {
+      errorCode = process.waitFor();
+      stderrReader.join();
+    } catch (InterruptedException ex) {
+      process.destroyForcibly();
+      stderrReader.interrupt();
+      throw ex;
+    }
+
+    if (readFailure.get() != null) {
+      throw readFailure.get();
+    }
+    if (errorCode != 0) {
+      String output = stderr.toString(StandardCharsets.UTF_8);
+      final Pattern resultCodePattern = Pattern.compile("(\\d+)$");
+      final var resultCodeMatcher = resultCodePattern.matcher(output);
+      if (resultCodeMatcher.find()) {
+        output += ": " + AttestationVerificationResult.getName(Integer.parseInt(resultCodeMatcher.group()));
+      }
+      throw new RuntimeException("chip-cert validation failed with: " + output);
+    }
+  }
+
+  private static void copyBounded(@NonNull final InputStream input, @NonNull final ByteArrayOutputStream output)
+          throws IOException {
+    final byte[] buffer = new byte[1024];
+    int bytesCaptured = 0;
+    int bytesRead;
+    boolean truncated = false;
+    while ((bytesRead = input.read(buffer)) != -1) {
+      final int bytesToCapture = Math.min(bytesRead, MAX_CHIP_CERT_STDERR_BYTES - bytesCaptured);
+      if (bytesToCapture > 0) {
+        output.write(buffer, 0, bytesToCapture);
+        bytesCaptured += bytesToCapture;
+      }
+      truncated |= bytesToCapture < bytesRead;
+    }
+    if (truncated) {
+      output.write("\n[stderr truncated]".getBytes(StandardCharsets.UTF_8));
+    }
   }
 
   private static void writeFile(@NonNull String data, @NonNull String fileName) throws IOException {

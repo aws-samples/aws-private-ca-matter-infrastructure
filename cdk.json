@@ -1,5 +1,5 @@
 {
-  "app": "npx ts-node --prefer-ts-exts bin/matter.ts",
+  "app": "npx tsx bin/matter.ts",
   "watch": {
     "include": [
       "**"

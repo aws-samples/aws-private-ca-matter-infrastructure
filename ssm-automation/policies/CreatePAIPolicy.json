@@ -2,23 +2,63 @@
     "Version": "2012-10-17",
     "Statement": [
         {
+            "Sid": "CreateTaggedPAI",
+            "Effect": "Allow",
+            "Action": "acm-pca:CreateCertificateAuthority",
+            "Resource": "*",
+            "Condition": {
+                "StringEquals": {
+                    "aws:RequestTag/matterCAType": "pai",
+                    "aws:RequestTag/matterPKITag": ""
+                },
+                "ForAllValues:StringEquals": {
+                    "aws:TagKeys": [
+                        "matterCAType",
+                        "matterPKITag"
+                    ]
+                }
+            }
+        },
+        {
+            "Sid": "ManageTaggedPAI",
             "Effect": "Allow",
             "Action": [
                 "acm-pca:ImportCertificateAuthorityCertificate",
-                "acm-pca:CreateCertificateAuthority",
                 "acm-pca:GetCertificateAuthorityCsr",
                 "acm-pca:DescribeCertificateAuthority"
             ],
-            "Resource": "*"
+            "Resource": "arn:<Partition>:acm-pca:*:<AccountID>:certificate-authority/*",
+            "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/matterCAType": "pai"
+                }
+            }
         },
         {
+            "Sid": "ReadFromPAA",
             "Effect": "Allow",
             "Action": [
                 "acm-pca:GetCertificateAuthorityCertificate",
-                "acm-pca:GetCertificate",
-                "acm-pca:IssueCertificate"
+                "acm-pca:GetCertificate"
             ],
-            "Resource": "*"
+            "Resource": "<PAAArn>",
+            "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/matterCAType": "paa"
+                }
+            }
+        },
+        {
+            "Sid": "IssuePAICertificateFromPAA",
+            "Effect": "Allow",
+            "Action": "acm-pca:IssueCertificate",
+            "Resource": "<PAAArn>",
+            "Condition": {
+                "StringEquals": {
+                    "aws:ResourceTag/matterCAType": "paa",
+                    "acm-pca:TemplateArn": "arn:aws:acm-pca:::template/SubordinateCACertificate_PathLen0_APIPassthrough/V1"
+                }
+            }
         }
     ]
 }

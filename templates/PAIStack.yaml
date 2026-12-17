@@ -1077,6 +1077,26 @@ Resources:
               - Fn::GetAtt:
                   - MatterAudit3BAC79D2
                   - Arn
+              - Fn::Join:
+                  - ""
+                  - - "arn:"
+                    - Ref: AWS::Partition
+                    - ":logs:"
+                    - Ref: AWS::Region
+                    - ":"
+                    - Ref: AWS::AccountId
+                    - ":log-group:"
+                    - Ref: DacIssuingLambdaLogGroup0858715C
+              - Fn::Join:
+                  - ""
+                  - - "arn:"
+                    - Ref: AWS::Partition
+                    - ":logs:"
+                    - Ref: AWS::Region
+                    - ":"
+                    - Ref: AWS::AccountId
+                    - ":log-group:"
+                    - Ref: MatterAudit3BAC79D2
           - Action:
               - s3:GetBucket*
               - s3:GetObject*

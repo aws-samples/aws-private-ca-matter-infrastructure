@@ -1174,6 +1174,10 @@ export class MatterStack extends Stack {
             ],
             queueProps: {
                 visibilityTimeout: Duration.minutes(lambdaTimeout.toMinutes() * 6),  // Lambda's recommended at least 6 times.
+            },
+            maxReceiveCount: 5, // Number of retries before a CSR moves to the dead-letter queue.
+            deadLetterQueueProps: {
+                retentionPeriod: Duration.days(14)  // SQS maximum, so failed CSRs can be inspected and redriven.
             }
         });
         Tags.of(s3ToSqs.sqsQueue).add(MatterStack.matterPKITag, "");
@@ -1205,7 +1209,8 @@ export class MatterStack extends Stack {
                     "dacValidityInDays": dacValidityInDays.toString()
                 }
             },
-            maxReceiveCount: 5, // Number of retries
+            // The queue and its dead-letter queue come from S3ToSqs above, which also sets maxReceiveCount.
+            deployDeadLetterQueue: false,
             sqsEventSourceProps: {
                 reportBatchItemFailures: true,
                 batchSize: lambdaBatchSize,

@@ -14,19 +14,39 @@ You can use the AWS CloudFormation templates provided in the "templates" folder 
 
 ## Build
 
-To build this app for AL2, you need to have JDK 11 or higher, [Gradle 7.6 or higher](https://gradle.org/install/), and Node.js installed on your system. (To install Node.js on an EC2 instance running AL2, see [Tutorial: Setting up Node.js on an Amazon EC2 instance](https://docs.aws.amazon.com/sdk-for-javascript/v2/developer-guide/setting-up-node-on-ec2-instance.html) - note that AL2 requires the use of v16.)
-
-From the example’s root folder, run the following commands:
+You need Node.js installed on your system. (To install Node.js on an EC2 instance running AL2, see [Tutorial: Setting up Node.js on an Amazon EC2 instance](https://docs.aws.amazon.com/sdk-for-javascript/v2/developer-guide/setting-up-node-on-ec2-instance.html).) From the example’s root folder, install the CDK and the example's dependencies:
 
 ```bash
 npm install -g aws-cdk
 npm install
-gradle wrapper --gradle-version 7.5.1
-./gradlew build
-npm run build
 ```
 
-This will install the necessary CDK, the example's dependencies, the Java package for Lambda, and then build your TypeScript files and your CloudFormation template.
+Then build the Java package for the DAC issuing Lambda (Java 21, Gradle 9.9.1) with one of the following options.
+
+1. Docker only. The image ships Gradle, so you don't need a wrapper or a local JDK:
+
+    ```bash
+    docker run --rm -v "$PWD:/workspace" -w /workspace gradle:9.9.1-jdk21 gradle clean test build
+    ```
+
+2. Local JDK 21. Generate the Gradle wrapper with any local Gradle that runs on your JDK, then build with the wrapper. The repository only contains `gradle/wrapper/gradle-wrapper.properties`, which pins the Gradle version and its checksum:
+
+    ```bash
+    gradle wrapper --gradle-version 9.9.1 --gradle-distribution-sha256-sum d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228
+    ./gradlew clean test build
+    ```
+
+The DAC issuing Lambda validates every DAC it issues with `chip-cert` from [connectedhomeip](https://github.com/project-chip/connectedhomeip) v1.6.1.0. `lambda/src/main/resources/chip-cert` is a prebuilt Linux x86-64 binary that uses the OpenSSL 3 libraries of the Lambda `java21` runtime. To rebuild it from source, run the following with a Docker engine that supports `linux/amd64` builds, then build the Java package again:
+
+```bash
+./scripts/build-chip-cert.sh
+```
+
+Finally, build the TypeScript files:
+
+```bash
+npm run build
+```
 
 ## Bootstrap
 

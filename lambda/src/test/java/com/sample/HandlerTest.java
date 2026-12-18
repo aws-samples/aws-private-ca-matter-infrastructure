@@ -8,6 +8,7 @@ package com.sample;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.LambdaLogger;
 import com.amazonaws.services.lambda.runtime.events.S3Event;
+import com.amazonaws.services.lambda.runtime.events.SQSBatchResponse;
 import com.amazonaws.services.lambda.runtime.events.SQSEvent;
 import com.amazonaws.services.lambda.runtime.events.models.s3.S3EventNotification;
 import com.google.gson.Gson;
@@ -18,6 +19,7 @@ import lombok.SneakyThrows;
 import lombok.val;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -29,12 +31,16 @@ import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -47,7 +53,6 @@ class HandlerTest {
     private final S3Client s3Client = mock(S3Client.class);
     private final AcmPcaClient pcaClient = mock(AcmPcaClient.class);
     private final Process proc = mock(Process.class);
-    private final InputStream inStream = mock(InputStream.class);
     private final ProcessBuilder procBuilder = mock(ProcessBuilder.class);
     private final IssueDeviceAttestationCertificate issueDeviceAttestationCertificate = new IssueDeviceAttestationCertificate(pcaClient);
 
@@ -218,9 +223,7 @@ class HandlerTest {
 
         doReturn(proc).when(procBuilder).start();
         doReturn(0).when(proc).waitFor();
-        doReturn(inStream).when(proc).getInputStream();
-        doReturn(inStream).when(proc).getErrorStream();
-        doReturn(new byte[0]).when(inStream).readAllBytes();
+        doReturn(new ByteArrayInputStream(new byte[0])).when(proc).getErrorStream();
     }
 
     @Test
@@ -269,9 +272,31 @@ class HandlerTest {
 
     @SneakyThrows
     @Test
+    void createChipCertProcessBuilderUsesCanonicalFixedCommand(@TempDir Path taskRoot) {
+        final Path binary = Files.createFile(taskRoot.resolve("chip-cert"));
+        assertTrue(binary.toFile().setExecutable(true));
+
+        final ProcessBuilder builder = Handler.createChipCertProcessBuilder(taskRoot);
+
+        assertEquals(List.of(
+                binary.toRealPath().toString(),
+                "validate-att-cert",
+                "--paa", "/tmp/paa.pem",
+                "--pai", "/tmp/pai.pem",
+                "--dac", "/tmp/dac.pem"), builder.command());
+        assertEquals(ProcessBuilder.Redirect.DISCARD, builder.redirectOutput());
+    }
+
+    @Test
+    void createChipCertProcessBuilderRejectsMissingBinary(@TempDir Path taskRoot) {
+        assertThrows(IllegalStateException.class, () -> Handler.createChipCertProcessBuilder(taskRoot));
+    }
+
+    @SneakyThrows
+    @Test
     void handleRequestChipCertFailure() {
         doReturn(1).when(proc).waitFor();
-        doReturn("invalid 201".getBytes(StandardCharsets.UTF_8)).when(inStream).readAllBytes();
+        doReturn(new ByteArrayInputStream("invalid 201".getBytes(StandardCharsets.UTF_8))).when(proc).getErrorStream();
         assertEquals(1, testHandler.handleRequest(event, context).getBatchItemFailures().size());
         verify(s3Client, times(1)).putObject(
                 argThat((PutObjectRequest req) -> req.key().equals(keyForError)),
@@ -283,5 +308,65 @@ class HandlerTest {
                         throw new RuntimeException(e);
                     }
                 }));
+    }
+
+    @SneakyThrows
+    @Test
+    void handleRequestBoundsChipCertErrorOutput() {
+        doReturn(1).when(proc).waitFor();
+        doReturn(new ByteArrayInputStream("x".repeat(9000).getBytes(StandardCharsets.UTF_8))).when(proc).getErrorStream();
+
+        assertEquals(1, testHandler.handleRequest(event, context).getBatchItemFailures().size());
+        verify(s3Client).putObject(
+                argThat((PutObjectRequest req) -> req.key().equals(keyForError)),
+                argThat((RequestBody body) -> {
+                    try (val input = body.contentStreamProvider().newStream()) {
+                        return new String(input.readAllBytes(), StandardCharsets.UTF_8).contains("[stderr truncated]");
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                }));
+    }
+
+    @SneakyThrows
+    @Test
+    void handleRequestInterruptReturnsRequestToQueue() {
+        doThrow(new InterruptedException("interrupted")).when(proc).waitFor();
+
+        try {
+            val failures = testHandler.handleRequest(event, context).getBatchItemFailures();
+            // msg1 carries several S3 records; the interrupted one and the ones after it all go back to the queue.
+            assertEquals(List.of("msg1"),
+                    failures.stream().map(SQSBatchResponse.BatchItemFailure::getItemIdentifier).distinct().toList());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        verify(s3Client, never()).putObject(any(PutObjectRequest.class), any(RequestBody.class));
+    }
+
+    @SneakyThrows
+    @Test
+    void handleRequestInterruptReturnsRemainingRequestsToQueue() {
+        doThrow(new InterruptedException("interrupted")).when(proc).waitFor();
+        val msgA = new SQSEvent.SQSMessage();
+        msgA.setMessageId("msgA");
+        msgA.setBody(gson.toJson(new S3Event(List.of(msg1S3Msg1))).replace("records", "Records"));
+        val msgB = new SQSEvent.SQSMessage();
+        msgB.setMessageId("msgB");
+        msgB.setBody(msgA.getBody());
+        val twoRequests = new SQSEvent();
+        twoRequests.setRecords(List.of(msgA, msgB));
+
+        try {
+            val failures = testHandler.handleRequest(twoRequests, context).getBatchItemFailures();
+            assertEquals(List.of("msgA", "msgB"),
+                    failures.stream().map(SQSBatchResponse.BatchItemFailure::getItemIdentifier).toList());
+        } finally {
+            Thread.interrupted();
+        }
+        verify(procBuilder, times(1)).start();
+        verify(pcaClient, times(1)).issueCertificate(any(IssueCertificateRequest.class));
+        verify(s3Client, never()).putObject(any(PutObjectRequest.class), any(RequestBody.class));
     }
 }

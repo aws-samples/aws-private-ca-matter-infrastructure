@@ -36,6 +36,12 @@ Then build the Java package for the DAC issuing Lambda (Java 21, Gradle 9.9.1) w
     ./gradlew clean test build
     ```
 
+The DAC issuing Lambda validates every DAC it issues with `chip-cert` from [connectedhomeip](https://github.com/project-chip/connectedhomeip) v1.6.1.0. `lambda/src/main/resources/chip-cert` is a prebuilt Linux x86-64 binary that uses the OpenSSL 3 libraries of the Lambda `java21` runtime. To rebuild it from source, run the following with a Docker engine that supports `linux/amd64` builds, then build the Java package again:
+
+```bash
+./scripts/build-chip-cert.sh
+```
+
 Finally, build the TypeScript files:
 
 ```bash

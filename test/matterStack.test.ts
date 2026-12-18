@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT-0
  */
 
+import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
 import {App} from 'aws-cdk-lib';
 import {Match, Template} from 'aws-cdk-lib/assertions';
@@ -51,18 +52,17 @@ test('Create multiple PAI', () => {
 test('DAC pipeline retries and dead-letter queue', () => {
   const template = common(new cdk.App(), '1');
   const queues = template.findResources('AWS::SQS::Queue');
+  assert.equal(Object.keys(queues).length, 2);
   const [dlqId] = Object.keys(queues).filter(id => queues[id].Properties.RedrivePolicy === undefined);
   const [queueId] = Object.keys(queues).filter(id => queues[id].Properties.RedrivePolicy !== undefined);
-  expect(Object.keys(queues)).toHaveLength(2);
   // S3 can only publish to a queue encrypted with a customer managed key.
   const [keyId] = Object.keys(template.findResources('AWS::KMS::Key', {Properties: {EnableKeyRotation: true}}))
       .filter(id => id.startsWith('DacInputS3ToSQSqueueKey'));
-  expect(queues[queueId].Properties).toEqual(expect.objectContaining({
-    KmsMasterKeyId: {'Fn::GetAtt': [keyId, 'Arn']},
-    RedrivePolicy: {deadLetterTargetArn: {'Fn::GetAtt': [dlqId, 'Arn']}, maxReceiveCount: 5},
-    VisibilityTimeout: 360
-  }));
-  expect(queues[dlqId].Properties).toEqual(expect.objectContaining({MessageRetentionPeriod: 1209600}));
+  assert.deepEqual(queues[queueId].Properties.KmsMasterKeyId, {'Fn::GetAtt': [keyId, 'Arn']});
+  assert.deepEqual(queues[queueId].Properties.RedrivePolicy,
+      {deadLetterTargetArn: {'Fn::GetAtt': [dlqId, 'Arn']}, maxReceiveCount: 5});
+  assert.equal(queues[queueId].Properties.VisibilityTimeout, 360);
+  assert.equal(queues[dlqId].Properties.MessageRetentionPeriod, 1209600);
   template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
     EventSourceArn: {'Fn::GetAtt': [queueId, 'Arn']},
     BatchSize: 5,

@@ -254,8 +254,8 @@ export class MatterStack extends Stack {
 
     private getPaaVendorId(paaArn: string, paaRegion: string) {
         const provider = CustomResourceProvider.getOrCreateProvider(this, 'Custom::LambdaFunctionUtils', {
-            codeDirectory: `${__dirname}`,
-            runtime: CustomResourceProviderRuntime.NODEJS_18_X,
+            codeDirectory: `${__dirname}/../lambda-utils/build`,
+            runtime: CustomResourceProviderRuntime.NODEJS_22_X,
             description: "Utility Lambda function"
         });
         provider.addToRolePolicy({
@@ -276,8 +276,8 @@ export class MatterStack extends Stack {
 
     private validatePids(pids: string, pidsSet: CfnCondition): string[] {
         const provider = CustomResourceProvider.getOrCreateProvider(this, 'Custom::LambdaFunctionUtils', {
-            codeDirectory: `${__dirname}`,
-            runtime: CustomResourceProviderRuntime.NODEJS_18_X,
+            codeDirectory: `${__dirname}/../lambda-utils/build`,
+            runtime: CustomResourceProviderRuntime.NODEJS_22_X,
             description: "Utility Lambda function"
         });
         const outcome = new CustomResource(this, 'ValidatePid', {
@@ -294,8 +294,8 @@ export class MatterStack extends Stack {
 
     private validateVid(vid: string): string {
         const provider = CustomResourceProvider.getOrCreateProvider(this, 'Custom::LambdaFunctionUtils', {
-            codeDirectory: `${__dirname}`,
-            runtime: CustomResourceProviderRuntime.NODEJS_18_X,
+            codeDirectory: `${__dirname}/../lambda-utils/build`,
+            runtime: CustomResourceProviderRuntime.NODEJS_22_X,
             description: "Utility Lambda function"
         });
         const outcome = new CustomResource(this, 'ValidateVid', {

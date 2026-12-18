@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT-0
  */
 
+import {test} from 'node:test';
 import * as cdk from 'aws-cdk-lib';
 import {App} from 'aws-cdk-lib';
 import {Template} from 'aws-cdk-lib/assertions';

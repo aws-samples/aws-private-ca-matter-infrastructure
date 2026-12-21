@@ -2,7 +2,7 @@
 
 This example demonstrates the use of AWS CDK to set up Public Key Infrastructure (PKI) infrastructure using AWS Private CA to help you meet the requirements of the Matter PKI Certificate Policy (CP) approved on December 19, 2022. Matter is a new standard for smart home security and device interoperability. Matter uses X.509 digital certificates to identify devices. Matter certificates can be issued only by CAs that comply with the Matter PKI Certificate Policy (CP). For more details about Matter, please see https://csa-iot.org/all-solutions/matter/.
 
-The `cdk.json` file in this module instructs the CDK Toolkit how to deploy this sample into your AWS account. You can use this example to create Matter Product Attestation Authorities (PAA), Product Attestion Intermediates (PAI), AWS Identity and Access Management (IAM) roles and configure logging and log retention. Please note that in order for the DCL to view your Certificate Authority's CRLs, you must disable Block Public Access for your account, please see https://docs.aws.amazon.com/AmazonS3/latest/userguide/configuring-block-public-access-account.html.
+The `cdk.json` file in this module instructs the CDK Toolkit how to deploy this sample into your AWS account. You can use this example to create Matter Product Attestation Authorities (PAA), Product Attestion Intermediates (PAI), AWS Identity and Access Management (IAM) roles and configure logging and log retention. The CRLs of your Certificate Authorities are stored in a private S3 bucket and published through Amazon CloudFront, see [Certificate revocation lists](#certificate-revocation-lists).
 
 ## Multi-Party authorization with Change Manager
 
@@ -123,32 +123,16 @@ The following list contains some of the values that are hard-coded into the infr
 2. `Audit Logging Bucket Glacier Transition` - Object in the S3 audit logging bucket are transitioned to Glacier after `2 months`.
 3. `CloudWatch Log Group Retention` - Logs in the audit LogGroup are maintained in CloudWatch for `2 months`.
 
-## Troubleshooting
+## Certificate revocation lists
+Each PAA and PAI stack creates a CRL bucket and a CloudFront distribution in front of it. AWS Private CA writes each CA's CRL to `crl/<CA ID>.crl` in the bucket. The bucket keeps all four S3 Block Public Access settings on and only CloudFront, through [origin access control](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html), can read it. You don't need to change S3 Block Public Access for your account.
 
-### Public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.
+The `CrlDistributionUrl` stack output is the public base URL, for example `https://d111111abcdef8.cloudfront.net/`. A CA's CRL is at `<CrlDistributionUrl><CA ID>.crl`, where the CA ID is the last part of the CA's ARN. The distribution only serves the bucket's `crl/` folder. Use this URL wherever you publish the CRL, for example as the revocation distribution point in the DCL. The certificates themselves don't contain a CRL distribution point extension.
 
-With the introduction of default public policy restriction your stack creating might fail with the following error: 
-
-> Resource handler returned message: "User: arn:aws:sts::<account>:assumed-role/<id>/AWSCloudFormation is not authorized to perform: s3:PutBucketPolicy on resource: "arn:aws:s3:::matterstackpaa-mattercrlpaabucket<id>" because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access. (Service: S3, Status Code: 403, Request ID: <id>, Extended Request ID: <id>) (SDK Attempt Count: 1)" (RequestToken: <id>, HandlerErrorCode: AccessDenied)
-
-
-In such case check your account configuration
-```bash
-aws s3control get-public-access-block --account-id <account>
-```
-
-If `BlockPublicPolicy` is set to True, disable it with the following command
-```bash
-aws s3control put-public-access-block \
-  --account-id <account> \
-  --public-access-block-configuration \
-    "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=false,RestrictPublicBuckets=false"
-```
-
-Alternatively, disable public access by removing the following statement in the `createMatterCrlBucket()` function in matterStacks.ts
-```typescript
-matterCrlBucket.grantPublicAccess("crl/*");
-```
+### Upgrading a stack created before CRLs were served through CloudFront
+Earlier versions of this sample made `crl/*` in the CRL bucket publicly readable, so CRLs were fetched from S3 directly. Updating such a stack makes the bucket private and adds the CloudFront distribution:
+1. Deploy the update. The S3 URLs of your CRLs stop working when the bucket policy is updated.
+2. Take the new URL from the `CrlDistributionUrl` output and update every place that references the old S3 URL, such as the revocation distribution points you registered in the DCL.
+3. If you disabled S3 Block Public Access for your account only for this sample, you can turn it back on.
 
 ## Generate a CloudFormation Template
 

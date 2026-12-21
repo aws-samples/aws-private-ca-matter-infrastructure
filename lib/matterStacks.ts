@@ -33,7 +33,9 @@ import {
     ServicePrincipal
 } from 'aws-cdk-lib/aws-iam';
 import {S3EventSelector, Trail} from "aws-cdk-lib/aws-cloudtrail"
-import {Bucket, BucketEncryption, CfnBucket, StorageClass} from 'aws-cdk-lib/aws-s3';
+import {BlockPublicAccess, Bucket, BucketEncryption, CfnBucket, StorageClass} from 'aws-cdk-lib/aws-s3';
+import {AllowedMethods, CachePolicy, Distribution, PriceClass, ViewerProtocolPolicy} from 'aws-cdk-lib/aws-cloudfront';
+import {S3BucketOrigin} from 'aws-cdk-lib/aws-cloudfront-origins';
 import {Schedule} from "aws-cdk-lib/aws-events";
 import {BackupPlan, BackupPlanRule, BackupResource, BackupVault} from "aws-cdk-lib/aws-backup";
 import {LogGroup, MetricFilter, RetentionDays} from "aws-cdk-lib/aws-logs";
@@ -123,6 +125,7 @@ export class MatterStack extends Stack {
                 const crlBucket = this.createMatterCrlBucket(MatterStack.MATTER_PAA_CRL_BUCKET_NAME, this.getCrlBucketName(crlBucketName, prefix));
                 const validity = this.createPcaValidityInstance(validityInDays, validityEndDate);
                 const paaActivation = this.createPAA(commonName, crlBucket.bucketName, paaOrganization, paaOrganizationUnit, validity, vendorId);
+                this.createCasAfterCrlBucketPolicy(crlBucket);
                 paaArn = paaActivation.certificateAuthorityArn
             }
 
@@ -197,6 +200,7 @@ export class MatterStack extends Stack {
                 const organization = Fn.select(index, Fn.split(',', organizations));
                 const organizationalUnit = Fn.conditionIf(ouSet.logicalId, Fn.select(index, Fn.split(',', organizationalUnits)), '');
                 this.createPAI(commonName, crlBucket.bucketName, organization, organizationalUnit, ouSet, validity, vendorId, index, prodIds, prodIdsSet, paaArn, paaRegion, paaPem);
+                this.createCasAfterCrlBucketPolicy(crlBucket);
             }
 
             // Global resources.
@@ -641,43 +645,68 @@ export class MatterStack extends Stack {
         return [matterAuditLoggingBucket, dependencies];
     }
 
-    // Creates the S3 bucket that will hold the CRLs for the Matter PKI.
+    // AWS Private CA checks its access to the CRL bucket when a CA is created, so create CAs after the bucket policy.
+    private createCasAfterCrlBucketPolicy(crlBucket: Bucket): void {
+        for (const ca of this.node.findAll()) {
+            if (ca instanceof pca.CfnCertificateAuthority) {
+                ca.node.addDependency(crlBucket.policy!);
+            }
+        }
+    }
+    // Creates the private S3 bucket that holds the CRLs and the CloudFront distribution that serves them.
+    // The bucket stays private (all Block Public Access settings on); CloudFront reads it through origin access control.
     private createMatterCrlBucket(bucketId: string, crlBucketName: string): Bucket {
         const matterCrlBucket = new Bucket(this, bucketId, {
             versioned: false,
             bucketName: crlBucketName,
-            blockPublicAccess: {
-                blockPublicPolicy: false,
-                restrictPublicBuckets: false,
-                blockPublicAcls: true,
-                ignorePublicAcls: true
-            },
+            blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
             encryption: BucketEncryption.S3_MANAGED,
             enforceSSL: true,
             removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
         });
-
         Tags.of(matterCrlBucket).add(MatterStack.matterPKITag, "");
-
-        matterCrlBucket.grantPublicAccess("crl/*");
-
-        matterCrlBucket.addToResourcePolicy(
-            new PolicyStatement({
-                actions: ["s3:GetBucketAcl",
-                    "s3:GetBucketLocation",
-                    "s3:PutObject",
-                    "s3:PutObjectAcl"],
-                effect: Effect.ALLOW,
-                resources: [matterCrlBucket.bucketArn, matterCrlBucket.arnForObjects('*')],
-                principals: [new ServicePrincipal('acm-pca.amazonaws.com')]
-            })
-        );
-
-        new CfnOutput(this, 'CrlBucketUrl', {
-            value: matterCrlBucket.bucketWebsiteUrl,
-            description: 'The url of the S3 Bucket used for storing CRLs',
+        // AWS Private CA in this account writes CRLs to crl/. When a CA is created it also writes and deletes a test
+        // object at the bucket root, so it needs access to all objects.
+        const pcaPrincipal = new ServicePrincipal('acm-pca.amazonaws.com');
+        const pcaConditions = {
+            StringEquals: {'aws:SourceAccount': this.account},
+            ArnLike: {'aws:SourceArn': `arn:${this.partition}:acm-pca:*:${this.account}:certificate-authority/*`}
+        };
+        matterCrlBucket.addToResourcePolicy(new PolicyStatement({
+            actions: ["s3:GetBucketAcl", "s3:GetBucketLocation"],
+            effect: Effect.ALLOW,
+            resources: [matterCrlBucket.bucketArn],
+            principals: [pcaPrincipal],
+            conditions: pcaConditions
+        }));
+        matterCrlBucket.addToResourcePolicy(new PolicyStatement({
+            actions: ["s3:PutObject", "s3:PutObjectAcl"],
+            effect: Effect.ALLOW,
+            resources: [matterCrlBucket.arnForObjects('*')],
+            principals: [pcaPrincipal],
+            conditions: pcaConditions
+        }));
+        const distribution = new Distribution(this, bucketId + 'Distribution', {
+            comment: 'Matter PKI CRLs',
+            defaultBehavior: {
+                // Only serve crl/, not the test objects AWS Private CA writes at the bucket root.
+                origin: S3BucketOrigin.withOriginAccessControl(matterCrlBucket, {originPath: '/crl'}),
+                allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+                viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+                // Serve each CRL as soon as AWS Private CA updates it, so revocations aren't hidden by a cached copy.
+                cachePolicy: CachePolicy.CACHING_DISABLED
+            },
+            priceClass: PriceClass.PRICE_CLASS_ALL
         });
-
+        Tags.of(distribution).add(MatterStack.matterPKITag, "");
+        new CfnOutput(this, 'CrlBucketName', {
+            value: matterCrlBucket.bucketName,
+            description: 'The private S3 bucket that AWS Private CA writes the CRLs to.',
+        });
+        new CfnOutput(this, 'CrlDistributionUrl', {
+            value: `https://${distribution.distributionDomainName}/`,
+            description: 'Public base URL of the CRLs: <CrlDistributionUrl><CA ID>.crl',
+        });
         return matterCrlBucket;
     }
 

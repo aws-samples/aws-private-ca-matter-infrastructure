@@ -110,6 +110,11 @@ When deploying the application, you can configure it to support different use ca
 11. `--parameters paiOrganizations=<O1>,<02>,...` - Organizations (O) are included in the Subjects of the PAIs. Note that the number of Organizations provided should equal the `generatePaiCnt` parameter's value.
 12. `--parameters paiOrganizationalUnits=<OU1>,<0U2>,...` - If set, these OrganizationalUnits (OU) are included in the Subjects of the PAIs. Note that the number of OrganizationalUnits provided should equal the `generatePaiCnt` parameter's value.
 13. `--parameters crlBucketName=<s3BucketName>` - If set, this sets the S3 Bucket name that your PAA/PAIs will use to store their CRLs.
+14. `--parameters adminPrincipalArn=<ARN>` - If set, `MatterManagePAARole` and `MatterIssuePAIRole` trust only this IAM role or user instead of the whole account. PAA stacks only.
+15. `--parameters auditorPrincipalArn=<ARN>` - If set, `MatterAuditorRole` trusts only this IAM role or user instead of the whole account. PAA stacks only.
+16. `--parameters dacIssuerPrincipalArn=<ARN>` - If set, `MatterIssueDACRole` trusts only this IAM role or user instead of the whole account. PAA stacks only.
+
+By default the Matter roles trust the account, so any IAM identity in the account that is allowed to call `sts:AssumeRole` on them can use them. We recommend setting `adminPrincipalArn`, `auditorPrincipalArn` and `dacIssuerPrincipalArn` to the IAM roles of the people or systems in those jobs. When you leave one of these parameters out of a later `cdk deploy`, the value from the previous deployment is kept. To make a role trust the account again, pass an empty value, for example `--parameters auditorPrincipalArn=`.
 
 ### Context options
 1. `--context generatePaiCnt=<NUM>` - If set, `<NUM>` new PAIs derived from PAA are created.

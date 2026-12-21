@@ -329,12 +329,22 @@ export class MatterStack extends Stack {
         return matterIssueDACRole;
     }
 
-    private getPolicyStatementsForDACIssuance(): PolicyStatement[] {
+    // Any CA in this account, in any Region. The Matter roles are global and PAIs can live in other Regions than the PAA.
+    private accountCertificateAuthorities(): string {
+        return Arn.format({
+            service: 'acm-pca',
+            region: '*',
+            resource: 'certificate-authority',
+            resourceName: '*'
+        }, this);
+    }
+    // Statements that let a principal issue DACs from Matter PAIs, and nothing else.
+    private getPolicyStatementsForDACIssuing(): PolicyStatement[] {
         return [
             new PolicyStatement({ // Allow issuance of only DACs from PAIs
                 actions: ["acm-pca:IssueCertificate"],
                 effect: Effect.ALLOW,
-                resources: ["*"],
+                resources: [this.accountCertificateAuthorities()],
                 conditions: {
                     StringLike: {
                         "acm-pca:TemplateArn": "arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*"
@@ -344,40 +354,50 @@ export class MatterStack extends Stack {
                     }
                 }
             }),
-            new PolicyStatement({ // Deny issuance of certs other than DACs
+            new PolicyStatement({ // Deny issuance of certs other than DACs, from any CA
                 actions: ["acm-pca:IssueCertificate"],
                 effect: Effect.DENY,
                 resources: ["*"],
                 conditions: {
                     StringNotLike: {
                         "acm-pca:TemplateArn": "arn:aws:acm-pca:::template/BlankEndEntityCertificate_CriticalBasicConstraints_APIPassthrough/V*"
-                    },
-                    StringEquals: {
-                        "aws:ResourceTag/matterCAType": "pai"
                     }
                 }
             }),
             new PolicyStatement({
-                actions: ["acm-pca:RevokeCertificate",
-                    "acm-pca:GetCertificate",
-                    "acm-pca:GetCertificateAuthorityCertificate",
-                    "acm-pca:DescribeCertificateAuthority"],
+                actions: ["acm-pca:GetCertificate",
+                    "acm-pca:GetCertificateAuthorityCertificate"],
                 effect: Effect.ALLOW,
-                resources: ["*"],
+                resources: [this.accountCertificateAuthorities()],
                 conditions: {
                     StringEquals: {
                         "aws:ResourceTag/matterCAType": "pai"
                     }
                 }
             }),
+        ];
+    }
+    private getPolicyStatementsForDACIssuance(): PolicyStatement[] {
+        return [
+            ...this.getPolicyStatementsForDACIssuing(),
             new PolicyStatement({
+                actions: ["acm-pca:RevokeCertificate",
+                    "acm-pca:DescribeCertificateAuthority"],
+                effect: Effect.ALLOW,
+                resources: [this.accountCertificateAuthorities()],
+                conditions: {
+                    StringEquals: {
+                        "aws:ResourceTag/matterCAType": "pai"
+                    }
+                }
+            }),
+            new PolicyStatement({ // ListCertificateAuthorities doesn't support resource-level permissions.
                 actions: ["acm-pca:ListCertificateAuthorities"],
                 effect: Effect.ALLOW,
                 resources: ["*"],
             }),
         ];
     }
-
 // Creates the IAM role for creating and managing Product Attestation Intermediates (PAIs)
     private createMatterIssuePAIRole(roleName: string, paaArn: string): Role {
         const matterIssuePAIRole = new Role(this, roleName, {
@@ -419,7 +439,7 @@ export class MatterStack extends Stack {
                             "acm-pca:DescribeCertificateAuthority",
                             "acm-pca:GetCertificateAuthorityCsr"],
                         effect: Effect.ALLOW,
-                        resources: ["*"],
+                        resources: [this.accountCertificateAuthorities()],
                         conditions: {
                             StringEquals : {
                                 "aws:ResourceTag/matterCAType": "pai"
@@ -434,12 +454,36 @@ export class MatterStack extends Stack {
                         effect: Effect.ALLOW,
                         resources: [paaArn],
                     }),
-                    new PolicyStatement({
-                        actions: ["acm-pca:ListCertificateAuthorities",
-                            "acm-pca:CreateCertificateAuthority",
-                            "acm-pca:TagCertificateAuthority"],
+                    new PolicyStatement({ // ListCertificateAuthorities doesn't support resource-level permissions.
+                        actions: ["acm-pca:ListCertificateAuthorities"],
                         effect: Effect.ALLOW,
                         resources: ["*"],
+                    }),
+                    // CreateCertificateAuthority doesn't support resource-level permissions, so require the PAI tag
+                    // on the request. Tagging on create also needs TagCertificateAuthority.
+                    new PolicyStatement({
+                        actions: ["acm-pca:CreateCertificateAuthority"],
+                        effect: Effect.ALLOW,
+                        resources: ["*"],
+                        conditions: {
+                            StringEquals: {
+                                "aws:RequestTag/matterCAType": "pai"
+                            }
+                        }
+                    }),
+                    new PolicyStatement({
+                        actions: ["acm-pca:TagCertificateAuthority"],
+                        effect: Effect.ALLOW,
+                        resources: [this.accountCertificateAuthorities()],
+                        conditions: {
+                            StringEquals: {
+                                "aws:ResourceTag/matterCAType": "pai",
+                                "aws:RequestTag/matterCAType": "pai"
+                            },
+                            "ForAllValues:StringEquals": {
+                                "aws:TagKeys": [MatterStack.matterCATypeTag, MatterStack.matterPKITag]
+                            }
+                        }
                     }),
                 ],
             }),
@@ -485,7 +529,7 @@ export class MatterStack extends Stack {
                             "acm-pca:ListPermissions",
                             "acm-pca:ListTags"],
                         effect: Effect.ALLOW,
-                        resources: ["*"],
+                        resources: [this.accountCertificateAuthorities()],
                         conditions: {
                             StringEquals : {
                                 "aws:ResourceTag/matterCAType": "pai"
@@ -1216,7 +1260,7 @@ export class MatterStack extends Stack {
 
         s3ToSqs.s3Bucket!.grantReadWrite(sqsToLambda.lambdaFunction);
 
-        for (const stmt of this.getPolicyStatementsForDACIssuance()) {
+        for (const stmt of this.getPolicyStatementsForDACIssuing()) {
             sqsToLambda.lambdaFunction.addToRolePolicy(stmt);
         }
 

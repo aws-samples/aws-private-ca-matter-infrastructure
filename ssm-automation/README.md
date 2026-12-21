@@ -3,144 +3,44 @@
 This repository contains example SSM Automation Documents that can be used by SSM [Change Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/change-manager.html) feature to create PAAs and PAIs using multi-party authorization.
 
 ## IAM Roles
-This process will require the creation of IAM Roles to approve the Change Manager Templates and Requests, and execute the automation documents. Before beginning, please make sure that you have all of the roles listed below.
+This process uses IAM roles to run the automation documents and to approve the Change Manager templates and requests. `./createRoles.sh` creates them. Set up your [AWS credentials](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html) for the CLI and install `jq` before running it.
 
-The creation of the roles can be automated by running `./createRoles.sh`. Make sure to set up your [AWS credentials](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html) with the CLI before running the script. You can specify how many request approver roles you want to be created by passing an argument to the script as follows (default is 2 roles):
-
-`./createRoles.sh <NUMBER_OF_ROLES>`
-
-### CreatePAA and CreatePAI Roles
-These roles will be used to execute the automation documents which create the PAAs and PAIs.
-
-Trust Relationship:
-```json
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Principal": {
-                "Service": [
-                    "iam.amazonaws.com",
-                    "ssm.amazonaws.com"
-                ]
-            },
-            "Action": "sts:AssumeRole"
-        }
-    ]
-}
+```bash
+./createRoles.sh [NUMBER_OF_REQUEST_APPROVERS] [options]
 ```
 
-Policy for CreatePAA:
-```json
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": [
-                "acm-pca:ImportCertificateAuthorityCertificate",
-                "acm-pca:IssueCertificate",
-                "acm-pca:CreateCertificateAuthority",
-                "acm-pca:GetCertificate",
-                "acm-pca:GetCertificateAuthorityCsr",
-                "acm-pca:DescribeCertificateAuthority"
-            ],
-            "Resource": "*"
-        }
-    ]
-}
-```
+`NUMBER_OF_REQUEST_APPROVERS` defaults to 2. Run `./createRoles.sh --help` for all options. The main ones:
 
-Policy for CreatePAI:
-```json
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": [
-                "acm-pca:ImportCertificateAuthorityCertificate",
-                "acm-pca:CreateCertificateAuthority",
-                "acm-pca:GetCertificateAuthorityCsr",
-                "acm-pca:DescribeCertificateAuthority"
-            ],
-            "Resource": "*"
-        },
-        {
-            "Effect": "Allow",
-            "Action": [
-                "acm-pca:GetCertificateAuthorityCertificate",
-                "acm-pca:GetCertificate",
-                "acm-pca:IssueCertificate"
-            ],
-            "Resource": "*"
-        }
-    ]
-}
-```
+| Option | Effect |
+|---|---|
+| `--request-approver-principal-arn ARN` | The IAM role or user that may assume a request approver role. Pass it once per approver role, in order. |
+| `--template-approver-principal-arn ARN` | The IAM role or user that may assume the template approver role. |
+| `--paa-arn ARN` | Lets `CreatePAIRole` issue PAIs only from this PAA. Use it for a PAA that isn't tagged `matterCAType=paa`. |
+| `--template-arn ARN` | Lets the template approver approve only this Change Manager template. |
+| `--name-prefix PREFIX` | Prefixes the role and policy names, for example to keep several setups apart. |
+| `--render-only` | Prints the rendered policies without creating anything. Pass `--account-id` and `--partition` to run it without AWS credentials. |
 
-### Request Approver Role
-It is required that the roles which you want to approve the Change Manager Requests have the following permissions:
+The script renders the policy templates in [`policies/`](policies) for your account and partition, and doesn't change the files in this directory.
 
-Trust Relationship:
-```json
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Principal": {
-                "AWS": "arn:aws:iam::<AccountID>:root"
-            },
-            "Action": "sts:AssumeRole",
-            "Condition": {}
-        }
-    ]
-}
-```
+### CreatePAA and CreatePAI roles
+The automation documents run as these roles. They trust only SSM Automation in your account ([`policies/SSMTrustPolicy.json`](policies/SSMTrustPolicy.json)).
 
-Managed Policies:
-1. [AmazonSSMAutomationApproverAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMAutomationApproverAccess.html)
-2. [AmazonSSMReadOnlyAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMReadOnlyAccess.html)
+- [`policies/CreatePAAPolicy.json`](policies/CreatePAAPolicy.json) lets `CreatePAARole` create a CA only with the tag `matterCAType=paa`, and then manage CAs with that tag and issue their root certificate with the `RootCACertificate_APIPassthrough/V1` template.
+- [`policies/CreatePAIPolicy.json`](policies/CreatePAIPolicy.json) lets `CreatePAIRole` create a CA only with the tag `matterCAType=pai`, and then manage CAs with that tag. It can issue the PAI certificate only with the `SubordinateCACertificate_PathLen0_APIPassthrough/V1` template, from a CA tagged `matterCAType=paa` or from the PAA given with `--paa-arn`.
 
-### Template Approver Role
-It is required that the role you want to use to approve the Change Manager Templates has the following permissions:
+`CreateCertificateAuthority` doesn't support resource-level permissions, so it is allowed on `*` with a required request tag. Tagging at creation also needs `TagCertificateAuthority`, which is limited to the Matter tag keys. The `CreatePAA.yaml` and `CreatePAI.yaml` documents add these tags.
 
-Trust Relationship:
-```json
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Principal": {
-                "AWS": "arn:aws:iam::<AccountID>:root"
-            },
-            "Action": "sts:AssumeRole",
-            "Condition": {}
-        }
-    ]
-}
-```
+### Request approver roles
+Each `ChangeManagerRequestApproverRole<N>` has the [AmazonSSMAutomationApproverAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMAutomationApproverAccess.html) and [AmazonSSMReadOnlyAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMReadOnlyAccess.html) managed policies.
 
-Managed Policy:
-1. [AmazonSSMReadOnlyAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMReadOnlyAccess.html)
+### Template approver role
+`ChangeManagerTemplateApproverRole` has the [AmazonSSMReadOnlyAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMReadOnlyAccess.html) managed policy and [`policies/TemplateApproverPolicy.json`](policies/TemplateApproverPolicy.json), which allows `ssm:UpdateDocumentMetadata` on the SSM documents in your account, or only on the template given with `--template-arn`.
 
-Approval Policy:
-```json
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Sid": "VisualEditor0",
-            "Effect": "Allow",
-            "Action": "ssm:UpdateDocumentMetadata",
-            "Resource": "*"
-        }
-    ]
-}
-```
+### Who can assume the approver roles
+The approver roles use [`policies/AccountTrustPolicy.json`](policies/AccountTrustPolicy.json). Multi-party authorization only holds if each approver role is used by a different person:
+
+- If you pass `--request-approver-principal-arn` and `--template-approver-principal-arn`, each role trusts only its principal. The script refuses to give two approver roles the same principal.
+- Otherwise the roles trust your account (`arn:<partition>:iam::<account>:root`), as before. Any IAM identity in the account that is allowed to call `sts:AssumeRole` on them can use them, so grant that permission for each role to a different person.
 
 ### SSM Service Linked Role
 If you get the following error message while executing your Change Manager request
@@ -167,4 +67,4 @@ To create a PAA or PAI with multiple approvers follow these steps:
 12. Fill in all of the necessary fields.
 13. Provide the parameters with which the Automation Document will run while creating your PAA/PAI.
 14. Select the [CreatePAA or CreatePAI role](#createpaa-and-createpai-roles) for the "Automation assume role" section.
-15. Make sure all required approvers (with the permissions described in [Request Approver Role](#request-approver-role)) approve the Request.
+15. Make sure all required approvers (with the permissions described in [Request Approver Role](#request-approver-roles)) approve the Request.

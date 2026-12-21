@@ -21,26 +21,30 @@ npm install -g aws-cdk
 npm install
 ```
 
-Then build the Java package for the DAC issuing Lambda (Java 21, Gradle 9.9.1) with one of the following options.
+Then build the Java package for the DAC issuing Lambda (Java 25, Gradle 9.9.1) with one of the following options.
 
-1. Docker only. The image ships Gradle, so you don't need a wrapper or a local JDK:
+1. Docker only. The image ships Gradle, so you don't need a wrapper or a local JDK. The container runs as your user, with the Gradle cache under the ignored `.gradle/` directory, so the build output stays owned by you:
 
     ```bash
-    docker run --rm -v "$PWD:/workspace" -w /workspace gradle:9.9.1-jdk21 gradle clean test build
+    docker run --rm -u "$(id -u):$(id -g)" -e GRADLE_USER_HOME=/workspace/.gradle/home -v "$PWD:/workspace" -w /workspace gradle:9.9.1-jdk25 gradle clean build
     ```
 
-2. Local JDK 21. Generate the Gradle wrapper with any local Gradle that runs on your JDK, then build with the wrapper. The repository only contains `gradle/wrapper/gradle-wrapper.properties`, which pins the Gradle version and its checksum:
+2. Local JDK 25. Generate the Gradle wrapper with any local Gradle that runs on your JDK, then build with the wrapper. The repository only contains `gradle/wrapper/gradle-wrapper.properties`, which pins the Gradle version and its checksum. Older Gradle versions, such as 7.5.1, rewrite that file and drop some of its settings, so the second command restores it:
 
     ```bash
     gradle wrapper --gradle-version 9.9.1 --gradle-distribution-sha256-sum d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228
-    ./gradlew clean test build
+    ./gradlew wrapper
+    ./gradlew clean build
     ```
 
-The DAC issuing Lambda validates every DAC it issues with `chip-cert` from [connectedhomeip](https://github.com/project-chip/connectedhomeip) v1.6.1.0. `lambda/src/main/resources/chip-cert` is a prebuilt Linux x86-64 binary that uses the OpenSSL 3 libraries of the Lambda `java21` runtime. To rebuild it from source, run the following with a Docker engine that supports `linux/amd64` builds, then build the Java package again:
+`build` also runs the unit tests.
+
+The DAC issuing Lambda validates every DAC it issues with `chip-cert` from [connectedhomeip](https://github.com/project-chip/connectedhomeip) v1.6.1.0. `lambda/src/main/resources/chip-cert` is a prebuilt Linux x86-64 binary that uses the OpenSSL 3 libraries of the Lambda `java25` runtime. To rebuild it from source, run the following with a Docker engine that supports `linux/amd64` builds, then build the Java package again:
 
 ```bash
 ./scripts/build-chip-cert.sh
 ```
+
 
 Finally, build the TypeScript files:
 

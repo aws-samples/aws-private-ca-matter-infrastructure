@@ -72,7 +72,7 @@ public class Handler implements RequestHandler<SQSEvent, SQSBatchResponse>{
           .registerTypeAdapter(org.joda.time.DateTime.class, dateTimeDeserializer)
           .create();
   protected final S3Client s3Client;
-  protected final DefaultCredentialsProvider credentialsProvider = DefaultCredentialsProvider.create();
+  protected final DefaultCredentialsProvider credentialsProvider = DefaultCredentialsProvider.builder().build();
   protected final AcmPcaClient pcaClient;
   protected final IssueDeviceAttestationCertificate issueDeviceAttestationCertificate;
   protected final ProcessBuilder procBuilder;

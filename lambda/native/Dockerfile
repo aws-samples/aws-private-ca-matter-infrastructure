@@ -46,7 +46,7 @@ RUN source scripts/activate.sh \
     && ./scripts/build/build_examples.py --target linux-x64-chip-cert build
 
 # chip-cert links against the system OpenSSL 3 libcrypto (libcrypto.so.3).
-# The Lambda java21 runtime provides those libraries, so they are not packaged.
+# The Lambda java25 runtime provides that library, so it is not packaged.
 RUN mkdir /artifacts \
     && install -m 0755 out/linux-x64-chip-cert/chip-cert /artifacts/chip-cert \
     && strip /artifacts/chip-cert \

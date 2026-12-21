@@ -11,19 +11,20 @@ repositories {
     mavenCentral()
 }
 
+configurations {
+    mockitoAgent
+}
+
 dependencies {
     implementation platform('software.amazon.awssdk:bom:2.59.0')
-    implementation 'software.amazon.awssdk:lambda'
     implementation 'software.amazon.awssdk:s3'
-    implementation 'software.amazon.awssdk:sqs'
-    implementation 'software.amazon.awssdk:eventbridge'
     implementation 'software.amazon.awssdk:acmpca'
     implementation 'software.amazon.awssdk:auth'
 
     implementation 'com.amazonaws:aws-lambda-java-core:1.4.1'
     implementation 'com.amazonaws:aws-lambda-java-events:3.16.1'
     implementation 'com.google.code.gson:gson:2.15.0'
-    implementation 'com.google.guava:guava:33.8.0-jre'
+    implementation 'joda-time:joda-time:2.15.2'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
     implementation 'org.bouncycastle:bcpkix-jdk18on:1.87'
     implementation 'org.apache.logging.log4j:log4j-api:2.26.1'
@@ -35,6 +36,9 @@ dependencies {
 
     testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
     testImplementation 'org.mockito:mockito-core:5.24.0'
+    mockitoAgent('org.mockito:mockito-core:5.24.0') {
+        transitive = false
+    }
     testImplementation 'org.mockito:mockito-junit-jupiter:5.24.0'
     testCompileOnly 'org.projectlombok:lombok:1.18.48'
     testAnnotationProcessor 'org.projectlombok:lombok:1.18.48'
@@ -43,16 +47,14 @@ dependencies {
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(25)
     }
-}
-
-tasks.withType(JavaCompile).configureEach {
-    options.release = 21
 }
 
 tasks.named('test') {
     useJUnitPlatform()
+    // Load Mockito's inline mock maker as an agent instead of letting it self-attach (JEP 451).
+    jvmArgs("-javaagent:${configurations.mockitoAgent.asPath}")
 }
 
 tasks.register('buildZip', Zip) {
@@ -67,10 +69,7 @@ tasks.register('buildZip', Zip) {
     into('lib') {
         from configurations.runtimeClasspath
     }
-    exclude '**/previous-compilation-data.bin'
-    preserveFileTimestamps = false
-    reproducibleFileOrder = true
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    duplicatesStrategy = DuplicatesStrategy.FAIL
 }
 
 tasks.named('build') {

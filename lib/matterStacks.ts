@@ -25,6 +25,7 @@ import {
     AccountPrincipal,
     ArnPrincipal,
     Effect,
+    IPrincipal,
     IRole,
     ManagedPolicy,
     Policy,
@@ -75,6 +76,19 @@ export class MatterStack extends Stack {
 
         let paaRegion: string = this.region;
         if (root) {
+            // Principals that the Matter roles trust. Empty (the default) keeps trusting the whole account.
+            const adminPrincipal = this.createTrustedPrincipalParameter(
+                'adminPrincipalArn',
+                'Optional IAM role or user ARN trusted to assume the MatterManagePAARole and MatterIssuePAIRole roles. Leave empty to trust the account.'
+            );
+            const auditorPrincipal = this.createTrustedPrincipalParameter(
+                'auditorPrincipalArn',
+                'Optional IAM role or user ARN trusted to assume the MatterAuditorRole role. Leave empty to trust the account.'
+            );
+            const dacIssuerPrincipal = this.createTrustedPrincipalParameter(
+                'dacIssuerPrincipalArn',
+                'Optional IAM role or user ARN trusted to assume the MatterIssueDACRole role. Leave empty to trust the account.'
+            );
             // Create Or Fetch PAA
             let paaArn: string;
             if (this.node.tryGetContext('generatePaa') === undefined) {
@@ -127,11 +141,11 @@ export class MatterStack extends Stack {
             }
 
             // Global resources.
-            this.matterManagePAARole = this.createMatterManagePAARole(prefix + MatterStack.MATTER_MANAGE_PAA_ROLE_NAME, paaArn);
-            this.matterIssuePAIRole = this.createMatterIssuePAIRole(prefix + MatterStack.MATTER_ISSUE_PAI_ROLE_NAME, paaArn);
-            this.matterAuditorRole = this.createMatterAuditorRole(prefix + MatterStack.MATTER_AUDITOR_ROLE_NAME, paaArn);
+            this.matterManagePAARole = this.createMatterManagePAARole(prefix + MatterStack.MATTER_MANAGE_PAA_ROLE_NAME, paaArn, adminPrincipal);
+            this.matterIssuePAIRole = this.createMatterIssuePAIRole(prefix + MatterStack.MATTER_ISSUE_PAI_ROLE_NAME, paaArn, adminPrincipal);
+            this.matterAuditorRole = this.createMatterAuditorRole(prefix + MatterStack.MATTER_AUDITOR_ROLE_NAME, paaArn, auditorPrincipal);
             this.matterAuditLoggingBackupRole = this.createMatterAuditLoggingBackupRole(prefix + MatterStack.MATTER_AUDIT_LOGGING_BACKUP_ROLE_NAME);
-            this.matterIssueDACRole = this.createMatterIssueDACRole(prefix + MatterStack.MATTER_ISSUE_DAC_ROLE);
+            this.matterIssueDACRole = this.createMatterIssueDACRole(prefix + MatterStack.MATTER_ISSUE_DAC_ROLE, dacIssuerPrincipal);
         }
         else {
             // Create PAI
@@ -311,9 +325,25 @@ export class MatterStack extends Stack {
     }
 
     // Creates the IAM role for issuing and revoking Device Attestation Certificates (DACs)
-    private createMatterIssueDACRole(roleName: string): Role {
+    // An optional principal ARN parameter. When it's empty, the role trusts the account, as before.
+    private createTrustedPrincipalParameter(id: string, description: string): IPrincipal {
+        const principalArn = new CfnParameter(this, id, {
+            type: 'String',
+            description,
+            default: '',
+            allowedPattern: '^$|^arn:[a-z0-9-]+:iam::[0-9]{12}:(role|user)/[A-Za-z0-9+=,.@_/-]+$',
+            constraintDescription: 'must be empty or an IAM role or user ARN'
+        }).valueAsString;
+        const provided = new CfnCondition(this, id + 'Provided', {
+            expression: Fn.conditionNot(Fn.conditionEquals(principalArn, ''))
+        });
+        return new ArnPrincipal(Fn.conditionIf(provided.logicalId, principalArn,
+            new AccountPrincipal(this.account).arn).toString());
+    }
+
+    private createMatterIssueDACRole(roleName: string, trustedPrincipal: IPrincipal): Role {
         const matterIssueDACRole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: trustedPrincipal,
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });
@@ -379,9 +409,9 @@ export class MatterStack extends Stack {
     }
 
 // Creates the IAM role for creating and managing Product Attestation Intermediates (PAIs)
-    private createMatterIssuePAIRole(roleName: string, paaArn: string): Role {
+    private createMatterIssuePAIRole(roleName: string, paaArn: string, trustedPrincipal: IPrincipal): Role {
         const matterIssuePAIRole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: trustedPrincipal,
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });
@@ -449,9 +479,9 @@ export class MatterStack extends Stack {
     }
 
     // Creates the read-only IAM role for auditing the Matter PKI
-    private createMatterAuditorRole(roleName: string, paaArn: string): Role {
+    private createMatterAuditorRole(roleName: string, paaArn: string, trustedPrincipal: IPrincipal): Role {
         const matterAuditorRole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: trustedPrincipal,
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });
@@ -505,9 +535,9 @@ export class MatterStack extends Stack {
     }
 
     // Creates the IAM role for managing Product Attestation Authorities (PAAs)
-    private createMatterManagePAARole(roleName: string, paaArn: string): Role {
+    private createMatterManagePAARole(roleName: string, paaArn: string, trustedPrincipal: IPrincipal): Role {
         const matterManagePAARole = new Role(this, roleName, {
-            assumedBy: new AccountPrincipal(this.account),
+            assumedBy: trustedPrincipal,
             roleName: roleName,
             path: MatterStack.matterPKIRolesPath
         });

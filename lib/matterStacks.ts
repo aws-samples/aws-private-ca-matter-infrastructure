@@ -33,7 +33,7 @@ import {
     ServicePrincipal
 } from 'aws-cdk-lib/aws-iam';
 import {S3EventSelector, Trail} from "aws-cdk-lib/aws-cloudtrail"
-import {Bucket, BucketEncryption, CfnBucket, StorageClass} from 'aws-cdk-lib/aws-s3';
+import {Bucket, BucketEncryption, CfnBucket, ObjectOwnership, StorageClass} from 'aws-cdk-lib/aws-s3';
 import {Schedule} from "aws-cdk-lib/aws-events";
 import {BackupPlan, BackupPlanRule, BackupResource, BackupVault} from "aws-cdk-lib/aws-backup";
 import {LogGroup, MetricFilter, RetentionDays} from "aws-cdk-lib/aws-logs";
@@ -47,6 +47,7 @@ import {StringParameter} from "aws-cdk-lib/aws-ssm";
 import {Key} from 'aws-cdk-lib/aws-kms';
 
 export class MatterStack extends Stack {
+    private readonly accessLogBucket: Bucket;
     public readonly matterIssueDACRole: Role | IRole;
     public readonly matterIssuePAIRole: Role | IRole;
     public readonly matterAuditorRole: Role | IRole;
@@ -70,6 +71,8 @@ export class MatterStack extends Stack {
         super(scope, id);
 
         const root = genPaiCnt === undefined;
+        // Receives S3 server access logs for the audit and CRL buckets of this stack.
+        this.accessLogBucket = this.createAccessLogBucket(prefix);
 
         // Note that CFN parameters are ony defined when you deploy resulting CFN template and provide values for them.
 
@@ -121,6 +124,7 @@ export class MatterStack extends Stack {
                 }).valueAsString;
 
                 const crlBucket = this.createMatterCrlBucket(MatterStack.MATTER_PAA_CRL_BUCKET_NAME, this.getCrlBucketName(crlBucketName, prefix));
+                this.configureServerAccessLogging(crlBucket, 'crl/');
                 const validity = this.createPcaValidityInstance(validityInDays, validityEndDate);
                 const paaActivation = this.createPAA(commonName, crlBucket.bucketName, paaOrganization, paaOrganizationUnit, validity, vendorId);
                 paaArn = paaActivation.certificateAuthorityArn
@@ -192,6 +196,7 @@ export class MatterStack extends Stack {
             const paaPem = this.getCertificatePem(id, paaArn, paaRegion);
             const validity = this.createPcaValidityStrings(validityInDays, validityEndDate);
             const crlBucket = this.createMatterCrlBucket(MatterStack.MATTER_PAI_CRL_BUCKET_NAME, this.getCrlBucketName(crlBucketName, prefix));
+            this.configureServerAccessLogging(crlBucket, 'crl/');
             for (let index = 0; index < parseInt(genPaiCnt); index++) {
                 const commonName = Fn.select(index, Fn.split(',', commonNames));
                 const organization = Fn.select(index, Fn.split(',', organizations));
@@ -537,6 +542,65 @@ export class MatterStack extends Stack {
         return matterManagePAARole;
     }
 
+    // Creates the bucket that receives S3 server access logs. It can't log to itself.
+    private createAccessLogBucket(prefix: string): Bucket {
+        const bucket = new Bucket(this, prefix + 'MatterAccessLogs', {
+            versioned: true,
+            blockPublicAccess: {
+                blockPublicPolicy: true,
+                restrictPublicBuckets: true,
+                blockPublicAcls: true,
+                ignorePublicAcls: true
+            },
+            encryption: BucketEncryption.S3_MANAGED,
+            enforceSSL: true,
+            objectOwnership: ObjectOwnership.BUCKET_OWNER_ENFORCED,
+            removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE
+        });
+        Tags.of(bucket).add(MatterStack.matterPKITag, "");
+        return bucket;
+    }
+    // Sends the bucket's S3 server access logs to the access-log bucket, under the given prefix.
+    private configureServerAccessLogging(sourceBucket: Bucket, prefix: string): void {
+        const cfnBucket = sourceBucket.node.defaultChild as CfnBucket;
+        cfnBucket.addPropertyOverride('LoggingConfiguration.DestinationBucketName', this.accessLogBucket.bucketName);
+        cfnBucket.addPropertyOverride('LoggingConfiguration.LogFilePrefix', prefix);
+        this.accessLogBucket.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal('logging.s3.amazonaws.com')],
+            actions: ['s3:PutObject'],
+            resources: [this.accessLogBucket.arnForObjects(prefix + '*')],
+            conditions: {
+                // The audit bucket is conditional in PAI stacks, so match by account instead of referencing it.
+                StringEquals: {'aws:SourceAccount': this.account},
+                ArnLike: {'aws:SourceArn': `arn:${this.partition}:s3:::*`}
+            }
+        }));
+    }
+    // Creates a KMS key that CloudWatch Logs may use only for the named log group.
+    private createLogGroupKey(id: string, logGroupName: string): Key {
+        const key = new Key(this, id, {
+            enableKeyRotation: true,
+            removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE
+        });
+        key.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal(`logs.${this.region}.${this.urlSuffix}`)],
+            actions: ['kms:Encrypt*', 'kms:Decrypt*', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:Describe*'],
+            resources: ['*'],
+            conditions: {
+                ArnEquals: {
+                    // CloudWatch Logs passes the log group ARN without a trailing ":*".
+                    'kms:EncryptionContext:aws:logs:arn': Arn.format({
+                        service: 'logs',
+                        resource: 'log-group',
+                        resourceName: logGroupName,
+                        arnFormat: ArnFormat.COLON_RESOURCE_NAME
+                    }, this)
+                }
+            }
+        }));
+        Tags.of(key).add(MatterStack.matterPKITag, "");
+        return key;
+    }
     // Create the backup plan using AWS Backup for the Matter PKI audit logging S3 bucket
     private createMatterAuditLoggingBackupPlan(prefix: string): [BackupPlan, IConstruct[]] {
         const dependencies: IConstruct[] = [];
@@ -582,7 +646,27 @@ export class MatterStack extends Stack {
         const bucketKMSKey = new Key(this, 'MatterPKIAuditLogsKMSKey', {
             enableKeyRotation: true
         })
-        bucketKMSKey.grantEncrypt(new ServicePrincipal('cloudtrail.amazonaws.com'));
+        // Only CloudTrail trails in this account may encrypt log files with this key.
+        bucketKMSKey.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal('cloudtrail.amazonaws.com')],
+            actions: ['kms:GenerateDataKey*'],
+            resources: ['*'],
+            conditions: {
+                StringEquals: {'aws:SourceAccount': this.account},
+                StringLike: {
+                    'kms:EncryptionContext:aws:cloudtrail:arn': `arn:${this.partition}:cloudtrail:*:${this.account}:trail/*`
+                }
+            }
+        }));
+        bucketKMSKey.addToResourcePolicy(new PolicyStatement({
+            principals: [new ServicePrincipal('cloudtrail.amazonaws.com')],
+            actions: ['kms:DescribeKey'],
+            resources: ['*'],
+            conditions: {
+                StringEquals: {'aws:SourceAccount': this.account}
+            }
+        }));
+
 
         dependencies.push(bucketKMSKey);
 
@@ -591,15 +675,15 @@ export class MatterStack extends Stack {
             blockPublicAccess: {
                 blockPublicPolicy: true,
                 restrictPublicBuckets: true,
-                blockPublicAcls: false,
-                ignorePublicAcls: false
+                blockPublicAcls: true,
+                ignorePublicAcls: true
             },
             encryption: BucketEncryption.KMS,
             encryptionKey: bucketKMSKey,
             enforceSSL: true,
         });
         dependencies.push(matterAuditLoggingBucket);
-
+        this.configureServerAccessLogging(matterAuditLoggingBucket, 'audit/');
         // Enable ObjectLock on S3 Bucket which makes objects write-once-read-many
         const cfnBucket = matterAuditLoggingBucket.node.defaultChild as CfnBucket;
         cfnBucket.addPropertyOverride("ObjectLockEnabled", true);
@@ -685,9 +769,12 @@ export class MatterStack extends Stack {
     public createAuditLogGroup(prefix: string, root: boolean, matterAuditLoggingBucket: Bucket, matterAuditLoggingBackupPlan: BackupPlan): [LogGroup, IConstruct[]] {
         const dependencies: IConstruct[] = []
 
+        const logGroupKey = this.createLogGroupKey(prefix + 'MatterAuditLogGroupKey', prefix + "MatterAudit");
+        dependencies.push(logGroupKey);
         const logGroup = new LogGroup(this, prefix + "MatterAudit", {
             logGroupName: prefix + "MatterAudit",
-            retention: RetentionDays.TWO_MONTHS
+            retention: RetentionDays.TWO_MONTHS,
+            encryptionKey: logGroupKey
         });
 
         dependencies.push(logGroup);
@@ -1163,6 +1250,14 @@ export class MatterStack extends Stack {
     }
 
     private createDacIssuingLambda(dacValidityInDays: number) {
+        const dacLogGroupName = `/aws/lambda/${this.stackName}-DacIssuingLambda`;
+        const dacLogGroup = new LogGroup(this, 'DacIssuingLambdaLogGroup', {
+            logGroupName: dacLogGroupName,
+            retention: RetentionDays.TWO_MONTHS,
+            encryptionKey: this.createLogGroupKey('DacIssuingLambdaLogGroupKey', dacLogGroupName),
+            removalPolicy: RemovalPolicy.RETAIN
+        });
+        Tags.of(dacLogGroup).add(MatterStack.matterPKITag, "");
         const lambdaTimeout = Duration.minutes(1);
         const lambdaBatchSize = 5;
         const pcaIssueCertificateMaxTps = 25;
@@ -1200,7 +1295,7 @@ export class MatterStack extends Stack {
                 memorySize: 512,
                 reservedConcurrentExecutions: pcaIssueCertificateMaxTps / lambdaBatchSize * lambdaAvgExecTimeInSeconds,
 
-                logRetention: RetentionDays.TWO_MONTHS,
+                logGroup: dacLogGroup,
                 environment: {
                     "dacValidityInDays": dacValidityInDays.toString()
                 }

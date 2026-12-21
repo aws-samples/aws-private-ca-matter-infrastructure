@@ -4,12 +4,17 @@
         {
             "Effect": "Allow",
             "Principal": {
-                "Service": [
-                    "iam.amazonaws.com",
-                    "ssm.amazonaws.com"
-                ]
+                "Service": "ssm.amazonaws.com"
             },
-            "Action": "sts:AssumeRole"
+            "Action": "sts:AssumeRole",
+            "Condition": {
+                "StringEquals": {
+                    "aws:SourceAccount": "<AccountID>"
+                },
+                "ArnLike": {
+                    "aws:SourceArn": "arn:<Partition>:ssm:*:<AccountID>:automation-execution/*"
+                }
+            }
         }
     ]
 }

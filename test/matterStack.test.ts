@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT-0
  */
 
+import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
 import {App} from 'aws-cdk-lib';
 import {Template} from 'aws-cdk-lib/assertions';
@@ -48,5 +49,14 @@ test('Create multiple PAI', () => {
   template.resourceCountIs('AWS::ACMPCA::CertificateAuthorityActivation', 5);
 });
 
-
-
+test('PAI custom resources are stable across synths and use the Lambda runtime SDK', () => {
+  const synth = () => common(new cdk.App(), '2').toJSON();
+  const first = synth();
+  // Date.now() based physical IDs changed every synth, so every deployment issued new PAI certificates.
+  assert.deepEqual(synth(), first);
+  const customResources = Object.values(first.Resources).filter((r: any) => r.Type === 'Custom::AWS') as any[];
+  assert.equal(customResources.length, 5);
+  for (const resource of customResources) {
+    assert.equal(resource.Properties.InstallLatestAwsSdk, false);
+  }
+});

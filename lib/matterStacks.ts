@@ -42,7 +42,7 @@ import {CfnCertificateAuthorityActivation} from "aws-cdk-lib/aws-acmpca";
 import {S3ToSqs} from "@aws-solutions-constructs/aws-s3-sqs";
 import {SqsToLambda} from "@aws-solutions-constructs/aws-sqs-lambda";
 import * as lambda from "aws-cdk-lib/aws-lambda";
-import {AwsCustomResource} from "aws-cdk-lib/custom-resources";
+import {AwsCustomResource, PhysicalResourceId} from "aws-cdk-lib/custom-resources";
 import {StringParameter} from "aws-cdk-lib/aws-ssm";
 import {Key} from 'aws-cdk-lib/aws-kms';
 
@@ -1071,7 +1071,8 @@ export class MatterStack extends Stack {
                     }
                 },
                 region: parentRegion,
-                physicalResourceId: {id: Date.now().toString()} // Update physical id to always fetch the latest version
+                // Issue a certificate only when the CA is created or its inputs change, not on every deployment.
+                physicalResourceId: PhysicalResourceId.fromResponse('CertificateArn')
             },
             policy: {
                 statements: [
@@ -1082,7 +1083,8 @@ export class MatterStack extends Stack {
                     }),
                 ],
             },
-            installLatestAwsSdk: true   // Standard, provided by Lambda, version doesn't have CustomExtensions!
+            // The AWS SDK in the Lambda runtime supports ApiPassthrough CustomExtensions, so don't install one from npm during deployment.
+            installLatestAwsSdk: false
         }).getResponseField('CertificateArn');
 
         const certificate = new AwsCustomResource(this, 'CertificatePem' + id, {
@@ -1094,7 +1096,8 @@ export class MatterStack extends Stack {
                     CertificateAuthorityArn: parentCAArn
                 },
                 region: parentRegion,
-                physicalResourceId: {id: Date.now().toString()} // Update physical id to always fetch the latest version
+                // Fetch the certificate again whenever a new one is issued.
+                physicalResourceId: PhysicalResourceId.of(Fn.join(':', [parentCAArn, caCertArn]))
             },
             policy: {
                 statements: [
@@ -1105,7 +1108,7 @@ export class MatterStack extends Stack {
                     }),
                 ],
             },
-            installLatestAwsSdk: true
+            installLatestAwsSdk: false
         }).getResponseField('Certificate');
 
         const caCertArnOutputName = 'CertArnPAI' + paiId!;
@@ -1147,7 +1150,8 @@ export class MatterStack extends Stack {
                     CertificateAuthorityArn: parentCAArn
                 },
                 region: parentRegion,
-                physicalResourceId: {id: Date.now().toString()} // Update physical id to always fetch the latest version
+                // Fetch the PAA certificate when the PAA changes, not on every deployment.
+                physicalResourceId: PhysicalResourceId.of(parentCAArn)
             },
             policy: {
                 statements: [
@@ -1158,7 +1162,7 @@ export class MatterStack extends Stack {
                     }),
                 ],
             },
-            installLatestAwsSdk: true
+            installLatestAwsSdk: false
         }).getResponseField('Certificate');
     }
 

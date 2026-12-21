@@ -109,7 +109,7 @@ When deploying the application, you can configure it to support different use ca
 10. `--parameters paiCommonNames=<CN1>,<CN2>,...` - CommonNames (CN) are included in the Subjects of the PAIs. Note that the number of CommonNames provided should equal the `generatePaiCnt` parameter's value.
 11. `--parameters paiOrganizations=<O1>,<02>,...` - Organizations (O) are included in the Subjects of the PAIs. Note that the number of Organizations provided should equal the `generatePaiCnt` parameter's value.
 12. `--parameters paiOrganizationalUnits=<OU1>,<0U2>,...` - If set, these OrganizationalUnits (OU) are included in the Subjects of the PAIs. Note that the number of OrganizationalUnits provided should equal the `generatePaiCnt` parameter's value.
-13. `--parameters crlBucketName=<s3BucketName>` - If set, this sets the S3 Bucket name that your PAA/PAIs will use to store their CRLs.
+13. `--parameters crlBucketName=<s3BucketName>` - If set, this sets the S3 Bucket name that your PAA/PAIs will use to store their CRLs. With `stackNamePrefix`, the lowercased prefix is added in front. By default CloudFormation generates a unique name. Bucket names are global across all AWS accounts, so a fixed name can only be used once.
 
 ### Context options
 1. `--context generatePaiCnt=<NUM>` - If set, `<NUM>` new PAIs derived from PAA are created.

@@ -114,11 +114,7 @@ export class MatterStack extends Stack {
                     description: "The Organizational Unit associated with this PAA.",
                     default: ''
                 }).valueAsString;
-                let crlBucketName = new CfnParameter(this, 'crlBucketName', {
-                    type: "String",
-                    description: "The CRL Bucket Name for this PAA",
-                    default: ''
-                }).valueAsString;
+                const crlBucketName = this.createCrlBucketNameParameter('PAA');
 
                 const crlBucket = this.createMatterCrlBucket(MatterStack.MATTER_PAA_CRL_BUCKET_NAME, this.getCrlBucketName(crlBucketName, prefix));
                 const validity = this.createPcaValidityInstance(validityInDays, validityEndDate);
@@ -178,11 +174,7 @@ export class MatterStack extends Stack {
                 description: "The Organizational Unit associated with this PAI",
                 default: ''
             }).valueAsString;
-            let crlBucketName = new CfnParameter(this, 'crlBucketName', {
-                type: "String",
-                description: "The CRL Bucket Name for this PAI",
-                default: MatterStack.MATTER_PAI_CRL_BUCKET_NAME
-            }).valueAsString;
+            const crlBucketName = this.createCrlBucketNameParameter('PAI');
 
             const ouSet = new CfnCondition(this, "paiOUWasProvided", {
                 expression: Fn.conditionNot(Fn.conditionEquals(organizationalUnits, ''))
@@ -241,13 +233,25 @@ export class MatterStack extends Stack {
         }
     }
 
+    // Optional CRL bucket name. Empty (the default) lets CloudFormation generate a unique name.
+    private createCrlBucketNameParameter(caType: string): string {
+        return new CfnParameter(this, 'crlBucketName', {
+            type: 'String',
+            description: `Optional CRL bucket name for this ${caType}. Leave empty to generate a unique name.`,
+            default: '',
+            // S3 bucket naming rules, allowing for the stack name prefix that is added in front.
+            allowedPattern: '^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$',
+            constraintDescription: 'must be empty or a valid S3 bucket name (lowercase letters, numbers, dots and hyphens)'
+        }).valueAsString;
+    }
     private getCrlBucketName(crlBucketName: string, prefix: string) {
         const crlBucketNameProvided = new CfnCondition(this, 'crlBucketNameProvided', {
             expression: Fn.conditionNot(Fn.conditionEquals(crlBucketName, ''))
         });
         return Fn.conditionIf(
                 crlBucketNameProvided.logicalId,
-                Fn.join('', [prefix, crlBucketName]),
+                // Bucket names must be lowercase; the stack name prefix may not be.
+                Fn.join('', [prefix.toLowerCase(), crlBucketName]),
                 Fn.ref('AWS::NoValue'))
             .toString();
     }

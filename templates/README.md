@@ -30,3 +30,9 @@ aws cloudformation deploy --template-file PAIStack.yaml --stack-name PAIStack --
 ```
 
 Note that only one of the `validityInDays` and `validityEndDate` needs to be provided, but any `validityEndDate` overrides `validityInDays` option. `paaOU` and `productIds` can be omitted. See full list of options in [here](https://github.com/aws-samples/aws-private-ca-matter-infrastructure/blob/main/README.md).
+## Regenerating these templates
+Maintainers regenerate the templates and `assets/` from the CDK code after changing it. Build the Java package for the DAC issuing Lambda first (see [Build](../README.md#build)), then run from the repository root:
+```
+npm run generateCfn
+```
+The script synthesizes the PAA stack and a PAI stack with two PAIs without calling AWS, removes CDK-specific parameters, rules and metadata, and points each Lambda at its ZIP in `<AWS_ACCOUNT_ID>-matter-cfn-deployment-assets`. It packages the ZIPs with sorted entries and fixed timestamps, so unchanged inputs produce unchanged ZIPs. It stages everything under `build/` and only replaces `PAAStack.yaml`, `PAIStack.yaml` and `assets/` after both stacks have been generated.
